@@ -1,1 +1,5 @@
-obj-m := qbt_handler.o
+obj-m += qbt_handler.o
+
+obj-m += goodix_fod.o
+goodix_fod-objs := goodix_fod/gf_spi.o goodix_fod/platform.o goodix_fod/netlink.o
+ccflags-y += -DUSE_PLATFORM_BUS -DGF_NETLINK_ENABLE -DCONFIG_FINGERPRINT_FP_VREG_CONTROL
