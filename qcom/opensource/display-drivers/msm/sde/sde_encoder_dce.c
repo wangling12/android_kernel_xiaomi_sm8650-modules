@@ -244,6 +244,8 @@ static void _dce_dsc_pipe_cfg(struct sde_hw_dsc *hw_dsc,
 
 	if (hw_dsc_pp && hw_dsc_pp->ops.setup_dsc)
 		hw_dsc_pp->ops.setup_dsc(hw_dsc_pp);
+	else if (hw_pp && hw_pp->ops.setup_dsc)
+		hw_pp->ops.setup_dsc(hw_pp);
 
 	if (mode_3d && disable_merge_3d && hw_pp->ops.reset_3d_mode) {
 		SDE_DEBUG("disabling 3d mux \n");
@@ -258,6 +260,14 @@ static void _dce_dsc_pipe_cfg(struct sde_hw_dsc *hw_dsc,
 
 	if (hw_dsc_pp && hw_dsc_pp->ops.enable_dsc)
 		hw_dsc_pp->ops.enable_dsc(hw_dsc_pp);
+	else if (hw_pp && hw_pp->ops.enable_dsc) {
+		/*
+		 * manet: hw_dsc_pp 为 NULL 时（MDP 10.0 无 dsc.base），
+		 * 用 hw_pp 直接 enable DSC。否则 PP_DSC_MODE 永不置 1，
+		 * DSC 编码器不工作。
+		 */
+		hw_pp->ops.enable_dsc(hw_pp);
+	}
 }
 
 static void _dce_vdc_pipe_cfg(struct sde_hw_vdc *hw_vdc,

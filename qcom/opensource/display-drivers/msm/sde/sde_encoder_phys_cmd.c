@@ -10,6 +10,9 @@
 #include "sde_core_irq.h"
 #include "sde_formats.h"
 #include "sde_trace.h"
+#ifdef MI_DISPLAY_MODIFY
+#include "mi_sde_encoder.h"
+#endif
 
 #define SDE_DEBUG_CMDENC(e, fmt, ...) SDE_DEBUG("enc%d intf%d " fmt, \
 		(e) && (e)->base.parent ? \
@@ -532,6 +535,12 @@ static void sde_encoder_phys_cmd_te_rd_ptr_irq(void *arg, int irq_idx)
 	SDE_ATRACE_BEGIN("rd_ptr_irq");
 	cmd_enc = to_sde_encoder_phys_cmd(phys_enc);
 	ctl = phys_enc->hw_ctl;
+#ifdef MI_DISPLAY_MODIFY
+	if (!ctl) {
+		SDE_ATRACE_END("rd_ptr_irq");
+		return;
+	}
+#endif
 
 	if (ctl->ops.get_scheduler_status)
 		scheduler_status = ctl->ops.get_scheduler_status(ctl);
@@ -579,6 +588,12 @@ static void sde_encoder_phys_cmd_wr_ptr_irq(void *arg, int irq_idx)
 	SDE_ATRACE_BEGIN("wr_ptr_irq");
 	ctl = phys_enc->hw_ctl;
 	qsync_mode = sde_connector_get_qsync_mode(phys_enc->connector);
+#ifdef MI_DISPLAY_MODIFY
+	if (!ctl) {
+		SDE_ATRACE_END("wr_ptr_irq");
+		return;
+	}
+#endif
 
 	if (atomic_add_unless(&phys_enc->pending_retire_fence_cnt, -1, 0)) {
 		event = SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE;
@@ -1108,6 +1123,20 @@ static int _sde_encoder_phys_cmd_wait_for_idle(
 	if (ret == -ETIMEDOUT) {
 		if (_sde_encoder_phys_cmd_is_scheduler_idle(phys_enc))
 			return 0;
+		/*
+		 * manet: PINGPONG done 中断实际在正常触发（pp_done 持续增长），
+		 * 但 pending_kickoff_cnt 没有被递减，导致 wait_for_idle 每次都
+		 * 撞超时并进而触发 hw reset，表现为息屏后无法再点亮。
+		 *
+		 * pending_kickoff_cnt 只是软件侧计数，此时硬件帧实际已完成
+		 * （scheduler 已 idle 或 rd_ptr 已推进），强制清零不会破坏
+		 * 硬件状态，可以避免不必要的整条 display 链路 reset。
+		 */
+		if (atomic_read(&phys_enc->pending_kickoff_cnt) == 1) {
+			atomic_set(&phys_enc->pending_kickoff_cnt, 0);
+			wake_up_all(&phys_enc->pending_kickoff_wq);
+			return 0;
+		}
 		_sde_encoder_phys_cmd_handle_framedone_timeout(phys_enc);
 	}
 
@@ -1306,6 +1335,15 @@ void sde_encoder_phys_cmd_irq_control(struct sde_encoder_phys *phys_enc,
 
 		if (!ctl_done_supported)
 			sde_encoder_helper_unregister_irq(phys_enc, INTR_IDX_PINGPONG);
+
+		/*
+		 * manet: irq 关闭时清空 pending_kickoff_cnt。
+		 * 此时中断已注销、硬件将停，残留的已提交 kickoff 永远不会完成，
+		 * 若带到下一次 enable 会让 wait_for_idle 必然超时并触发 hw reset。
+		 */
+		if (atomic_read(&phys_enc->pending_kickoff_cnt)) {
+			atomic_set(&phys_enc->pending_kickoff_cnt, 0);
+		}
 	}
 }
 
@@ -1769,6 +1807,19 @@ static void sde_encoder_phys_cmd_disable(struct sde_encoder_phys *phys_enc)
 	}
 
 	memset(&cmd_enc->autorefresh.cfg, 0, sizeof(struct sde_hw_autorefresh));
+
+	/*
+	 * manet: disable 时清空 pending_kickoff_cnt。
+	 * 若 disable 时仍有已提交未完成的 kickoff，计数会残留为 1；
+	 * enable 后 prepare_for_kickoff 等 pingpong 中断 84ms 必然超时，
+	 * 进而触发 hw reset 并把 MDP 中断使能位清掉，形成
+	 * timeout -> hw_reset -> set_mode -> timeout 的死循环（表现为花屏 + 黑屏）。
+	 * disable 后硬件已停，该计数无意义，必须归零。
+	 */
+	if (atomic_read(&phys_enc->pending_kickoff_cnt)) {
+		atomic_set(&phys_enc->pending_kickoff_cnt, 0);
+	}
+
 	phys_enc->enable_state = SDE_ENC_DISABLED;
 }
 
@@ -1998,6 +2049,10 @@ static int _sde_encoder_phys_cmd_wait_for_wr_ptr(
 		return -EINVAL;
 	}
 	ctl = phys_enc->hw_ctl;
+#ifdef MI_DISPLAY_MODIFY
+	if (!ctl)
+		return -EINVAL;
+#endif
 	c_conn = to_sde_connector(phys_enc->connector);
 	timeout_ms = phys_enc->kickoff_timeout_ms;
 

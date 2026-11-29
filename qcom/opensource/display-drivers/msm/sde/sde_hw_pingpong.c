@@ -501,6 +501,25 @@ static void _setup_pingpong_ops(struct sde_hw_pingpong_ops *ops,
 		ops->setup_dsc = sde_hw_pp_setup_dsc;
 		ops->enable_dsc = sde_hw_pp_dsc_enable;
 		ops->disable_dsc = sde_hw_pp_dsc_disable;
+	} else {
+		/*
+		 * manet: MDP 10.0 的 pingpong sblk 没有有效的 dsc.base，
+		 * 因此 SDE_PINGPONG_DSC 特性位不会被设置，上面那个分支
+		 * 永不进入，导致 setup_dsc / enable_dsc / disable_dsc
+		 * 三个 ops 全部未注册。
+		 *
+		 * 后果：sde_hw_pp_dsc_enable() 从未被调用，PP_DSC_MODE
+		 * 寄存器从未置 1，DSC 编码器从头到尾没有启用 —— 表现为
+		 * 面板收到非 DSC 码流却按 DSC 解码（斑马纹），以及
+		 * pingpong 永不产生 framedone（wr_ptr 超时、息屏点不亮）。
+		 *
+		 * 这三个 ops 只是写 pingpong 的 PP_DSC_MODE /
+		 * PP_DCE_DATA_OUT_SWAP 寄存器，与 dsc.base 是否存在无关，
+		 * 因此无条件注册。
+		 */
+		ops->setup_dsc = sde_hw_pp_setup_dsc;
+		ops->enable_dsc = sde_hw_pp_dsc_enable;
+		ops->disable_dsc = sde_hw_pp_dsc_disable;
 	}
 
 	version = SDE_COLOR_PROCESS_MAJOR(hw_cap->sblk->dither.version);
