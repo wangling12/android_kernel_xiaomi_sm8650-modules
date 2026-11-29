@@ -5520,7 +5520,15 @@ static int _sde_hardware_pre_caps(struct sde_mdss_cfg *sde_cfg, uint32_t hw_rev)
 		set_bit(SDE_FEATURE_AVR_STEP, sde_cfg->features);
 		set_bit(SDE_FEATURE_VBIF_CLK_SPLIT, sde_cfg->features);
 		set_bit(SDE_FEATURE_TRUSTED_VM, sde_cfg->features);
-		set_bit(SDE_FEATURE_CTL_DONE, sde_cfg->features);
+		/*
+		 * manet: 禁用 CTL_DONE，回退到 PINGPONG COMP 路径。
+		 * TX_COMPLETE 等 INTR_IDX_CTL_DONE，但该中断在 SM8650 + n11u panel
+		 * 上不触发，导致每次 kickoff 都撞 84ms 超时并触发 hw reset / HWC
+		 * power reset 循环，表现为全屏雪花。
+		 * 置 false 后会注册 INTR_IDX_PINGPONG，由 pp_tx_done_irq 走
+		 * _sde_encoder_phys_signal_frame_done() 递减 pending_kickoff_cnt。
+		 */
+		/* set_bit(SDE_FEATURE_CTL_DONE, sde_cfg->features); */
 		set_bit(SDE_FEATURE_TRUSTED_VM, sde_cfg->features);
 		set_bit(SDE_SYS_CACHE_DISP, sde_cfg->sde_sys_cache_type_map);
 		set_bit(SDE_SYS_CACHE_DISP_WB, sde_cfg->sde_sys_cache_type_map);

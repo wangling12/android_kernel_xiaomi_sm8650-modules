@@ -7,11 +7,16 @@
 #ifndef __SDE_DSC_HELPER_H__
 #define __SDE_DSC_HELPER_H__
 
+#include <linux/types.h>
 #include "msm_drv.h"
 
 #define DSC_1_1_PPS_PARAMETER_SET_ELEMENTS   88
 
+#ifdef MI_DISPLAY_MODIFY
+int sde_dsc_populate_dsc_config(struct drm_dsc_config *dsc, int scr_ver, u64 mi_panel_id);
+#else
 int sde_dsc_populate_dsc_config(struct drm_dsc_config *dsc, int scr_ver);
+#endif
 
 int sde_dsc_populate_dsc_private_params(struct msm_display_dsc_info *dsc_info,
 		int intf_width, bool widebus_en);
