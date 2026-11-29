@@ -111,6 +111,8 @@ enum msm_camera_power_seq_type {
 	SENSOR_CUSTOM_GPIO1,
 	SENSOR_CUSTOM_GPIO2,
 	SENSOR_VANA1,
+	SENSOR_VDIG1,
+	SENSOR_VIO1,
 	SENSOR_SEQ_TYPE_MAX,
 };
 
@@ -258,6 +260,7 @@ struct i2c_data_settings {
 	struct i2c_settings_array *bubble_update;
 	struct i2c_settings_array reg_bank_unlock_settings;
 	struct i2c_settings_array reg_bank_lock_settings;
+	struct i2c_settings_array write_settings;  //xiaomi add
 };
 
 struct cam_sensor_power_ctrl_t {
