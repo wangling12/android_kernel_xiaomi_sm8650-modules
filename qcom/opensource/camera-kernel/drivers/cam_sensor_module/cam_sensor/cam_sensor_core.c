@@ -453,6 +453,42 @@ static int32_t cam_sensor_pkt_parse(struct cam_sensor_ctrl_t *s_ctrl,
 			csl_packet->header.request_id);
 		break;
 	}
+	/* xiaomi add begin */
+	case CAM_SENSOR_PACKET_OPCODE_SENSOR_WRITE: {
+		if ((s_ctrl->sensor_state == CAM_SENSOR_INIT) ||
+			(s_ctrl->sensor_state == CAM_SENSOR_ACQUIRE)) {
+			rc = -EINVAL;
+			CAM_WARN(CAM_SENSOR,
+				"Not in right state to write sensor: %d",
+				s_ctrl->sensor_state);
+			goto end;
+		}
+		CAM_DBG(CAM_SENSOR, "Received write buffer");
+
+		i2c_reg_settings = &i2c_data->write_settings;
+		i2c_reg_settings->request_id = 0;
+		i2c_reg_settings->is_settings_valid = 1;
+
+		rc = cam_sensor_apply_settings(s_ctrl, 0,
+				CAM_SENSOR_PACKET_OPCODE_SENSOR_WRITE);
+
+		s_ctrl->i2c_data.write_settings.request_id = -1;
+
+		if (rc < 0) {
+			CAM_ERR(CAM_SENSOR, "Cannot apply write settings");
+			goto end;
+		}
+
+		/* Delete the request even if the apply is failed */
+		rc = delete_request(&s_ctrl->i2c_data.write_settings);
+		if (rc < 0) {
+			CAM_WARN(CAM_SENSOR,
+				"Fail in deleting the write settings");
+			rc = 0;
+		}
+		break;
+	}
+	/* xiaomi add end */
 	case CAM_SENSOR_PACKET_OPCODE_SENSOR_NOP: {
 		if ((s_ctrl->sensor_state == CAM_SENSOR_INIT) ||
 			(s_ctrl->sensor_state == CAM_SENSOR_ACQUIRE)) {
@@ -1828,6 +1864,12 @@ int cam_sensor_apply_settings(struct cam_sensor_ctrl_t *s_ctrl,
 			i2c_set = &s_ctrl->i2c_data.reg_bank_lock_settings;
 			break;
 		}
+		/* xiaomi add begin */
+		case CAM_SENSOR_PACKET_OPCODE_SENSOR_WRITE: {
+			i2c_set = &s_ctrl->i2c_data.write_settings;
+			break;
+		}
+		/* xiaomi add end */
 		case CAM_SENSOR_PACKET_OPCODE_SENSOR_UPDATE:
 		case CAM_SENSOR_PACKET_OPCODE_SENSOR_FRAME_SKIP_UPDATE:
 		case CAM_SENSOR_PACKET_OPCODE_SENSOR_PROBE:
