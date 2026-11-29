@@ -30,9 +30,10 @@
 #define N16T_42_0A_0C_PANEL_ID    0x4E31365400420a00
 
 /*
- * Panel ID 最低字节是 Production Batch Num，同一项目不同批次会不同
- * （manet 实际是 0x4E3131550042020A，小米宏里写的是 ...0200）。
- * 只比较高 7 字节，忽略批次，避免精确 switch 漏匹配。
+ * The low byte of the panel ID is the production batch number, which
+ * differs between batches of the same project (manet reports
+ * 0x4E3131550042020A while the Xiaomi table lists ...0200). Match on the
+ * upper 7 bytes only so the exact-match switch does not miss a panel.
  */
 #define MI_PANEL_ID_BATCH_MASK	0xFFFFFFFFFFFFFF00ULL
 
@@ -104,7 +105,8 @@ enum mi_project_panel_id {
 static inline enum mi_project_panel_id mi_get_panel_id(u64 mi_panel_id)
 {
 	/*
-	 * 精确匹配优先（保留小米原有意图，其它项目行为不变）
+	 * Exact match first: keep the Xiaomi table's behaviour for every
+	 * other project.
 	 */
 	switch (mi_panel_id) {
 	case N1_42_02_0A_PANEL_ID:
@@ -132,9 +134,10 @@ static inline enum mi_project_panel_id mi_get_panel_id(u64 mi_panel_id)
 	}
 
 	/*
-	 * 精确匹配失败的兜底：忽略 Production Batch Num（最低字节）。
-	 * manet 的 N11U 面板 batch 是 0x0A，小米宏里写的是 0x00，
-	 * 不做这层兜底会导致 NVT RC 表 / xmit=256 / dec=478 全部不生效。
+	 * Fallback when the exact match fails: ignore the production batch
+	 * number (low byte). manet's N11U panel has batch 0x0A while the
+	 * Xiaomi table lists 0x00; without this fallback the NVT RC table and
+	 * the xmit=256 / dec=478 settings would not be applied.
 	 */
 	if (mi_panel_id_match(mi_panel_id, N11U_42_02_0A_PANEL_ID))
 		return N11U_PANEL_PA;
@@ -181,7 +184,7 @@ static inline bool is_use_nt37801_dsc_config(u64 mi_panel_id)
 		break;
 	}
 
-	/* manet：批次号不同（...020A） */
+	/* manet: different production batch (...020A) */
 	if (mi_panel_id_match(mi_panel_id, N11U_42_02_0A_PANEL_ID))
 		return true;
 

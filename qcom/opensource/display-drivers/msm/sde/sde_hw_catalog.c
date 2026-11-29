@@ -5521,12 +5521,21 @@ static int _sde_hardware_pre_caps(struct sde_mdss_cfg *sde_cfg, uint32_t hw_rev)
 		set_bit(SDE_FEATURE_VBIF_CLK_SPLIT, sde_cfg->features);
 		set_bit(SDE_FEATURE_TRUSTED_VM, sde_cfg->features);
 		/*
-		 * manet: 禁用 CTL_DONE，回退到 PINGPONG COMP 路径。
-		 * TX_COMPLETE 等 INTR_IDX_CTL_DONE，但该中断在 SM8650 + n11u panel
-		 * 上不触发，导致每次 kickoff 都撞 84ms 超时并触发 hw reset / HWC
-		 * power reset 循环，表现为全屏雪花。
-		 * 置 false 后会注册 INTR_IDX_PINGPONG，由 pp_tx_done_irq 走
-		 * _sde_encoder_phys_signal_frame_done() 递减 pending_kickoff_cnt。
+		 * manet: leave SDE_FEATURE_CTL_DONE unset and complete frames
+		 * on the PINGPONG path instead. The command encoder waits for
+		 * INTR_IDX_CTL_DONE, but that interrupt never fires on this
+		 * SM8650 + n11u panel combination, so every kickoff hits the
+		 * 84 ms timeout and the following hw reset loops through the
+		 * HWC power reset (visible as a full-screen white noise).
+		 *
+		 * Without the feature the encoder registers INTR_IDX_PINGPONG
+		 * instead; pp_tx_done_irq calls
+		 * _sde_encoder_phys_signal_frame_done() and drops
+		 * pending_kickoff_cnt.
+		 *
+		 * This is platform-wide for SM8650 boards built from this tree.
+		 * A board whose CTL_DONE interrupt works has to set the feature
+		 * in its own display catalog.
 		 */
 		/* set_bit(SDE_FEATURE_CTL_DONE, sde_cfg->features); */
 		set_bit(SDE_FEATURE_TRUSTED_VM, sde_cfg->features);

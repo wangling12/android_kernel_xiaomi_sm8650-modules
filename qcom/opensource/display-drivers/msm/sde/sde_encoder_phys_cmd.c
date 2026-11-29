@@ -1124,13 +1124,15 @@ static int _sde_encoder_phys_cmd_wait_for_idle(
 		if (_sde_encoder_phys_cmd_is_scheduler_idle(phys_enc))
 			return 0;
 		/*
-		 * manet: PINGPONG done 中断实际在正常触发（pp_done 持续增长），
-		 * 但 pending_kickoff_cnt 没有被递减，导致 wait_for_idle 每次都
-		 * 撞超时并进而触发 hw reset，表现为息屏后无法再点亮。
+		 * manet: the PINGPONG done interrupt does fire, but
+		 * pending_kickoff_cnt is not decremented, so every wait_for_idle
+		 * hits the timeout and triggers a hw reset; the panel then stays
+		 * dark after screen off.
 		 *
-		 * pending_kickoff_cnt 只是软件侧计数，此时硬件帧实际已完成
-		 * （scheduler 已 idle 或 rd_ptr 已推进），强制清零不会破坏
-		 * 硬件状态，可以避免不必要的整条 display 链路 reset。
+		 * pending_kickoff_cnt is software state only. The hardware frame
+		 * has completed at this point (the scheduler is idle or rd_ptr
+		 * has advanced), so clearing it does not corrupt the hardware
+		 * and avoids resetting the whole display pipeline.
 		 */
 		if (atomic_read(&phys_enc->pending_kickoff_cnt) == 1) {
 			atomic_set(&phys_enc->pending_kickoff_cnt, 0);
@@ -1337,9 +1339,11 @@ void sde_encoder_phys_cmd_irq_control(struct sde_encoder_phys *phys_enc,
 			sde_encoder_helper_unregister_irq(phys_enc, INTR_IDX_PINGPONG);
 
 		/*
-		 * manet: irq 关闭时清空 pending_kickoff_cnt。
-		 * 此时中断已注销、硬件将停，残留的已提交 kickoff 永远不会完成，
-		 * 若带到下一次 enable 会让 wait_for_idle 必然超时并触发 hw reset。
+		 * manet: clear pending_kickoff_cnt when interrupts are disabled.
+		 * The IRQs are unregistered and the hardware is about to stop, so
+		 * a kickoff still pending here will never complete; carrying it
+		 * into the next enable makes wait_for_idle time out and triggers
+		 * a hw reset.
 		 */
 		if (atomic_read(&phys_enc->pending_kickoff_cnt)) {
 			atomic_set(&phys_enc->pending_kickoff_cnt, 0);
@@ -1809,12 +1813,14 @@ static void sde_encoder_phys_cmd_disable(struct sde_encoder_phys *phys_enc)
 	memset(&cmd_enc->autorefresh.cfg, 0, sizeof(struct sde_hw_autorefresh));
 
 	/*
-	 * manet: disable 时清空 pending_kickoff_cnt。
-	 * 若 disable 时仍有已提交未完成的 kickoff，计数会残留为 1；
-	 * enable 后 prepare_for_kickoff 等 pingpong 中断 84ms 必然超时，
-	 * 进而触发 hw reset 并把 MDP 中断使能位清掉，形成
-	 * timeout -> hw_reset -> set_mode -> timeout 的死循环（表现为花屏 + 黑屏）。
-	 * disable 后硬件已停，该计数无意义，必须归零。
+	 * manet: clear pending_kickoff_cnt on disable. If a submitted kickoff
+	 * is still pending, the count stays at 1 and the next
+	 * prepare_for_kickoff() waits 84 ms for a pingpong interrupt that
+	 * never comes, then triggers a hw reset which clears the MDP interrupt
+	 * enables. That loops through timeout -> hw_reset -> set_mode ->
+	 * timeout (visible as corruption plus a black screen). The hardware is
+	 * stopped after disable, so the count is meaningless and must be
+	 * cleared.
 	 */
 	if (atomic_read(&phys_enc->pending_kickoff_cnt)) {
 		atomic_set(&phys_enc->pending_kickoff_cnt, 0);
