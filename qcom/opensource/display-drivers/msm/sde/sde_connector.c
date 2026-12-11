@@ -1148,6 +1148,10 @@ int sde_connector_pre_kickoff(struct drm_connector *connector)
 	mi_sde_connector_flat_fence(connector);
 #endif
 #endif
+	if (c_conn->connector_type == DRM_MODE_CONNECTOR_DSI) {
+		if (display->panel && !display->panel->mi_cfg.cur_lhbm_on_state)
+			mi_sde_connector_lhbm_on_fence(connector);
+	}
 
 	rc = c_conn->ops.pre_kickoff(connector, c_conn->display, &params);
 

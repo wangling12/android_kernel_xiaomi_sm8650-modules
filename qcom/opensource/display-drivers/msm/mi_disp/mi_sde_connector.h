@@ -36,6 +36,8 @@ int mi_sde_connector_check_layer_flags(struct drm_connector *connector);
 
 int mi_sde_connector_flat_fence(struct drm_connector *connector);
 
+int mi_sde_connector_lhbm_on_fence(struct drm_connector *connector);
+
 int mi_sde_connector_ip_N2(struct drm_connector *connector);
 
 #if MI_DISP_DEBUGFS_ENABLE

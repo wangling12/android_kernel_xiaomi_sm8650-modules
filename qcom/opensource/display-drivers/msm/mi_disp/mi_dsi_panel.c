@@ -4148,6 +4148,173 @@ int mi_dsi_panel_set_lhbm_fod_locked(struct dsi_panel *panel,
 	return rc;
 }
 
+int mi_dsi_send_lhbm_sync_with_te_locked(struct dsi_panel *panel,
+			struct disp_feature_ctl *ctl)
+{
+	int rc = 0;
+	u32 last_bl_level_store = 0;
+	enum dsi_cmd_set_type lhbm_type = DSI_CMD_SET_MAX;
+	struct mi_dsi_panel_cfg *mi_cfg = NULL;
+	int update_bl_lvl = 0;
+	if (!panel || !ctl || ctl->feature_id != DISP_FEATURE_LOCAL_HBM) {
+		DISP_ERROR("invalid params\n");
+		return -EINVAL;
+	}
+
+	mi_cfg = &panel->mi_cfg;
+
+	if (mi_cfg->feature_val[DISP_FEATURE_FOD_CALIBRATION_BRIGHTNESS] > 0) {
+		DISP_TIME_INFO("fod calibration brightness, update alpha,"
+				"last bl (%d)-->fod calibration bl(%d)",
+				mi_cfg->last_bl_level,
+				mi_cfg->feature_val[DISP_FEATURE_FOD_CALIBRATION_BRIGHTNESS]);
+		last_bl_level_store = mi_cfg->last_bl_level;
+		mi_cfg->last_bl_level = mi_cfg->feature_val[DISP_FEATURE_FOD_CALIBRATION_BRIGHTNESS];
+	}
+
+	DISP_TIME_INFO("[%s] Local HBM: %s\n", panel->type,
+			get_local_hbm_state_name(ctl->feature_val));
+
+	switch (ctl->feature_val) {
+	case LOCAL_HBM_NORMAL_WHITE_1000NIT:
+		mi_cfg->dimming_state = STATE_DIM_BLOCK;
+		mi_cfg->cur_lhbm_on_state = FEATURE_ON;
+		lhbm_type = DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_1000NIT;
+		if (mi_cfg->last_bl_level > mi_cfg->lhbm_hbm_mode_threshold) {
+			DISP_INFO("LOCAL_HBM_NORMAL_WHITE_1000NIT in HBM\n");
+			if (mi_get_panel_id(mi_cfg->mi_panel_id) == N11U_PANEL_PA)
+				update_bl_lvl = mi_cfg->last_bl_level;
+			else
+				update_bl_lvl = panel->bl_config.bl_max_level;
+		} else {
+			DISP_DEBUG("LOCAL_HBM_NORMAL_WHITE_1000NIT\n");
+			if (is_aod_and_panel_initialized(panel)) {
+				switch (mi_cfg->doze_brightness) {
+				case DOZE_BRIGHTNESS_HBM:
+					update_bl_lvl = mi_cfg->doze_hbm_dbv_level;
+					DISP_INFO("LOCAL_HBM_NORMAL_WHITE_1000NIT in doze_hbm_dbv_level\n");
+					break;
+				case DOZE_BRIGHTNESS_LBM:
+					update_bl_lvl = mi_cfg->doze_lbm_dbv_level;
+					DISP_INFO("LOCAL_HBM_NORMAL_WHITE_1000NIT in doze_lbm_dbv_level\n");
+					break;
+				default:
+					update_bl_lvl = mi_cfg->doze_hbm_dbv_level;
+					DISP_INFO("LOCAL_HBM_NORMAL_WHITE_1000NIT use doze_hbm_dbv_level as defaults\n");
+					break;
+				}
+			} else {
+				update_bl_lvl = mi_cfg->last_bl_level;
+			}
+		}
+		mi_dsi_update_51_mipi_cmd(panel, lhbm_type, update_bl_lvl);
+		mi_dsi_panel_update_lhbm_param_N11U(panel, lhbm_type,
+			mi_cfg->feature_val[DISP_FEATURE_FLAT_MODE], update_bl_lvl);
+		rc = dsi_panel_tx_cmd_set(panel, lhbm_type);
+		break;
+	case LOCAL_HBM_NORMAL_WHITE_110NIT:
+		DISP_DEBUG("LOCAL_HBM_NORMAL_WHITE_110NIT\n");
+		mi_cfg->dimming_state = STATE_DIM_BLOCK;
+		mi_cfg->cur_lhbm_on_state = FEATURE_ON;
+		lhbm_type = DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_WHITE_110NIT;
+		update_bl_lvl = mi_cfg->last_bl_level;
+		if (is_aod_and_panel_initialized(panel)) {
+			switch (mi_cfg->doze_brightness) {
+			case DOZE_BRIGHTNESS_HBM:
+				update_bl_lvl = mi_cfg->doze_hbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_NORMAL_WHITE_110NIT in doze_hbm_dbv_level\n");
+				break;
+			case DOZE_BRIGHTNESS_LBM:
+				update_bl_lvl = mi_cfg->doze_lbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_NORMAL_WHITE_110NIT in doze_lbm_dbv_level\n");
+				break;
+			default:
+				update_bl_lvl = mi_cfg->doze_lbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_NORMAL_WHITE_110NIT use doze_lbm_dbv_level as defaults\n");
+				break;
+			}
+		}
+		mi_dsi_panel_update_lhbm_param_N11U(panel, lhbm_type,
+			mi_cfg->feature_val[DISP_FEATURE_FLAT_MODE], update_bl_lvl);
+		rc = dsi_panel_tx_cmd_set(panel, lhbm_type);
+		break;
+	case LOCAL_HBM_NORMAL_GREEN_500NIT:
+		DISP_INFO("LOCAL_HBM_NORMAL_GREEN_500NIT\n");
+		mi_cfg->dimming_state = STATE_DIM_BLOCK;
+		mi_cfg->cur_lhbm_on_state = FEATURE_ON;
+		lhbm_type = DSI_CMD_SET_MI_LOCAL_HBM_NORMAL_GREEN_500NIT;
+		update_bl_lvl = mi_cfg->last_bl_level;
+		mi_dsi_panel_update_lhbm_param_N11U(panel, lhbm_type,
+			mi_cfg->feature_val[DISP_FEATURE_FLAT_MODE], update_bl_lvl);
+		rc = dsi_panel_tx_cmd_set(panel, lhbm_type);
+		break;
+	case LOCAL_HBM_HLPM_WHITE_1000NIT:
+		DISP_DEBUG("LOCAL_HBM_HLPM_WHITE_1000NIT\n");
+		mi_cfg->dimming_state = STATE_DIM_BLOCK;
+		mi_cfg->cur_lhbm_on_state = FEATURE_ON;
+		lhbm_type = DSI_CMD_SET_MI_LOCAL_HBM_HLPM_WHITE_1000NIT;
+		update_bl_lvl = mi_cfg->last_bl_level;
+		if (is_aod_and_panel_initialized(panel)) {
+			switch (mi_cfg->doze_brightness) {
+			case DOZE_BRIGHTNESS_HBM:
+				update_bl_lvl = mi_cfg->doze_hbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_HLPM_WHITE_1000NIT in doze_hbm_dbv_level\n");
+				break;
+			case DOZE_BRIGHTNESS_LBM:
+				update_bl_lvl = mi_cfg->doze_lbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_HLPM_WHITE_1000NIT in doze_lbm_dbv_level\n");
+				break;
+			default:
+				update_bl_lvl = mi_cfg->doze_hbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_HLPM_WHITE_1000NIT use doze_hbm_dbv_level as defaults\n");
+				break;
+			}
+		}
+		mi_dsi_update_51_mipi_cmd(panel, lhbm_type, update_bl_lvl);
+		mi_dsi_update_backlight_in_aod(panel, false);
+		mi_dsi_panel_update_lhbm_param_N11U(panel, lhbm_type,
+			mi_cfg->feature_val[DISP_FEATURE_FLAT_MODE], update_bl_lvl);
+		rc = dsi_panel_tx_cmd_set(panel, lhbm_type);
+		panel->mi_cfg.panel_state = PANEL_STATE_ON;
+		break;
+	case LOCAL_HBM_HLPM_WHITE_110NIT:
+		DISP_DEBUG("LOCAL_HBM_HLPM_WHITE_110NIT\n");
+		mi_cfg->dimming_state = STATE_DIM_BLOCK;
+		mi_cfg->cur_lhbm_on_state = FEATURE_ON;
+		lhbm_type = DSI_CMD_SET_MI_LOCAL_HBM_HLPM_WHITE_110NIT;
+		update_bl_lvl = mi_cfg->last_bl_level;
+		if (is_aod_and_panel_initialized(panel)) {
+			switch (mi_cfg->doze_brightness) {
+			case DOZE_BRIGHTNESS_HBM:
+				update_bl_lvl = mi_cfg->doze_hbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_HLPM_WHITE_110NIT in doze_hbm_dbv_level\n");
+				break;
+			case DOZE_BRIGHTNESS_LBM:
+				update_bl_lvl = mi_cfg->doze_lbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_HLPM_WHITE_110NIT in doze_lbm_dbv_level\n");
+				break;
+			default:
+				update_bl_lvl = mi_cfg->doze_lbm_dbv_level;
+				DISP_INFO("LOCAL_HBM_HLPM_WHITE_1000NIT use doze_lbm_dbv_level as defaults\n");
+				break;
+			}
+		}
+		mi_dsi_update_51_mipi_cmd(panel,lhbm_type, update_bl_lvl);
+		mi_dsi_update_backlight_in_aod(panel, false);
+		mi_dsi_panel_update_lhbm_param_N11U(panel, lhbm_type,
+			mi_cfg->feature_val[DISP_FEATURE_FLAT_MODE], update_bl_lvl);
+		rc = dsi_panel_tx_cmd_set(panel, lhbm_type);
+		panel->mi_cfg.panel_state = PANEL_STATE_ON;
+		break;
+	default:
+		mi_cfg->cur_lhbm_on_state = FEATURE_OFF;
+		DISP_DEBUG("set cur_lhbm_on_state off\n");
+		DISP_DEBUG("local hbm off cmd should send out sync with te");
+		break;
+	}
+	return rc;
+}
+
 int mi_dsi_panel_aod_to_normal_optimize_locked(struct dsi_panel *panel,
 		bool enable)
 {
@@ -4441,7 +4608,11 @@ int mi_dsi_panel_set_disp_param(struct dsi_panel *panel, struct disp_feature_ctl
 				MI_DISP_EVENT_DC, sizeof(ctl->feature_val), ctl->feature_val);
 		break;
 	case DISP_FEATURE_LOCAL_HBM:
-		rc = mi_dsi_panel_set_lhbm_fod_locked(panel, ctl);
+		if (!mi_cfg->lhbm_off_sync_te) {
+			rc = mi_dsi_panel_set_lhbm_fod_locked(panel, ctl);
+		} else {
+			rc = mi_dsi_send_lhbm_sync_with_te_locked(panel, ctl);
+		}
 		mi_cfg->feature_val[DISP_FEATURE_LOCAL_HBM] = ctl->feature_val;
 		break;
 	case DISP_FEATURE_SENSOR_LUX:

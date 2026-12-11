@@ -372,7 +372,10 @@ static int mi_disp_lhbm_fod_set_disp_param(struct disp_lhbm_fod *lhbm_fod, u32 l
 	}
 
 	atomic_set(&lhbm_fod->target_brightness, lhbm_value);
-	rc = mi_dsi_panel_set_lhbm_fod_locked(panel, &ctl);
+	if (panel->mi_cfg.lhbm_off_sync_te)
+		rc = mi_dsi_send_lhbm_sync_with_te_locked(panel, &ctl);
+	else
+		rc = mi_dsi_panel_set_lhbm_fod_locked(panel, &ctl);
 	mi_cfg->feature_val[DISP_FEATURE_LOCAL_HBM] = ctl.feature_val;
 	mutex_unlock(&panel->panel_lock);
 
@@ -582,7 +585,10 @@ int mi_disp_update_0size_lhbm_info(struct dsi_panel *panel)
 		} else if (!mi_cfg->lhbm_gxzw && mi_cfg->lhbm_0size_on) {
 			ctl.feature_id = DISP_FEATURE_LOCAL_HBM;
 			ctl.feature_val = LOCAL_HBM_OFF_TO_NORMAL_BACKLIGHT;
-			rc = mi_dsi_panel_set_lhbm_fod_locked(panel, &ctl);
+			if (panel->mi_cfg.lhbm_off_sync_te)
+				rc = mi_dsi_send_lhbm_sync_with_te_locked(panel, &ctl);
+			else
+				rc = mi_dsi_panel_set_lhbm_fod_locked(panel, &ctl);
 			panel->mi_cfg.feature_val[DISP_FEATURE_LOCAL_HBM] = ctl.feature_val;
 			mi_cfg->lhbm_0size_on = false;
 			DISP_DEBUG("gxzw quit,0 size lhbm off to normal,last_bl_level[%d]\n",mi_cfg->last_bl_level);

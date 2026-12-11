@@ -153,6 +153,8 @@ struct mi_dsi_panel_cfg {
 	u32 lhbm_ui_ready_delay_frame;
 	u32 lhbm_lbl_mode_threshold;
 	u32 lhbm_hbm_mode_threshold;
+	bool lhbm_off_sync_te;
+	int cur_lhbm_on_state;  /*only use when lhbm on cmd need sync with te*/
 	u32 ltmp_cmpst_on_threshold;
 	u32 real_ltmp_cmpst_state;
 	bool need_fod_animal_in_normal;
@@ -319,6 +321,9 @@ int mi_dsi_update_switch_cmd_N3(struct dsi_panel *panel,
 int mi_dsi_panel_set_lhbm_fod_locked(struct dsi_panel *panel,
 			struct disp_feature_ctl *ctl);
 
+int mi_dsi_send_lhbm_sync_with_te_locked(struct dsi_panel *panel,
+		struct disp_feature_ctl *ctl);
+
 int mi_dsi_panel_parse_2F26reg_gamma_config(struct dsi_panel *panel,
 			struct dsi_display_mode *mode);
 
@@ -399,6 +404,8 @@ int dsi_panel_parse_build_id_read_config(struct dsi_panel *panel);
 int dsi_panel_send_em_cycle_setting(struct dsi_panel *panel, u32 bl_lvl, bool no_backlight);
 
 int mi_dsi_update_51_mipi_cmd(struct dsi_panel *panel, enum dsi_cmd_set_type type, int bl_lvl);
+
+void mi_dsi_update_backlight_in_aod(struct dsi_panel *panel, bool restore_backlight);
 
 int dsi_panel_parse_wp_reg_read_config(struct dsi_panel *panel);
 

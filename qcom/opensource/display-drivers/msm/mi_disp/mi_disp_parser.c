@@ -136,6 +136,11 @@ static void mi_dsi_panel_parse_lhbm_config(struct dsi_panel *panel)
 	if (mi_cfg->need_fod_animal_in_normal)
 		DISP_INFO("need fod animal in normal enabled\n");
 
+	mi_cfg->lhbm_off_sync_te =
+			utils->read_bool(utils->data, "mi,lhbm-off-need-sync-te");
+	if (mi_cfg->lhbm_off_sync_te)
+		DISP_INFO("mi,lhbm-off-need-sync-te is defined\n");
+
 	if (mi_get_panel_id(panel->mi_cfg.mi_panel_id) == N2_PANEL_PA || mi_get_panel_id(panel->mi_cfg.mi_panel_id) == N1_PANEL_PA) {
 		lhbm_ptr = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_SW_DISPLAY_LHBM_TABLE, &item_size);
 		if (!IS_ERR(lhbm_ptr) && item_size > 0) {
