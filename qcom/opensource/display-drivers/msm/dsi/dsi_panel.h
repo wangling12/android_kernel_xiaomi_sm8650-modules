@@ -312,7 +312,6 @@ struct dsi_panel {
 
 	struct dsi_panel_ops panel_ops;
 	struct dsi_panel_calib_data calib_data;
-	struct dsi_panel_i2c_config i2c_config;
 #ifdef MI_DISPLAY_MODIFY
 	u32 disp_id;
 	struct mi_dsi_panel_cfg mi_cfg;
