@@ -1,5 +1,5 @@
 /* Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -36,10 +36,17 @@
 static void *audio_pkt_ilctxt;
 
 static int audio_pkt_debug_mask;
+static struct sk_buff_head audio_pkt_backup_buffers;
+static struct work_struct audio_pkt_skb_backup_work;
 module_param_named(debug_mask, audio_pkt_debug_mask, int, 0664);
 
-#define APM_CMD_SHARED_MEM_MAP_REGIONS		0x0100100C
 #define APM_MEMORY_MAP_BIT_MASK_IS_OFFSET_MODE	0x00000004UL
+#define APM_CMD_SHARED_MEM_MAP_REGIONS	0x0100100C
+#define APM_CMD_SHARED_SATELLITE_MEM_MAP_REGIONS	0x01001026
+#define APM_MEMORY_MAP_BIT_MASK_PHYS_ADDRESS 0x000001C1UL
+#define AUDIO_PKT_BUF_SIZE SZ_4K
+#define AUDIO_PKT_BACKUP_BUFFERS_NUM 10
+
 enum {
 	AUDIO_PKT_INFO = 1U << 0,
 };
@@ -64,7 +71,6 @@ do {									      \
 #define AUDPKT_DRIVER_NAME "aud_pasthru_adsp"
 #define CHANNEL_NAME "adsp_apps"
 #define MAX_PACKET_SIZE 4096
-
 
 enum audio_pkt_state {
 	AUDIO_PKT_INIT,
@@ -458,6 +464,30 @@ static const struct file_operations audio_pkt_fops = {
 	.poll = audio_pkt_poll,
 };
 
+static void audio_pkt_alloc_backup(struct work_struct *work)
+{
+	struct sk_buff *skb;
+
+	AUDIO_PKT_INFO("%s: size of backup buffers queue %d\n",
+		__func__, skb_queue_len(&audio_pkt_backup_buffers));
+	while (skb_queue_len(&audio_pkt_backup_buffers) < AUDIO_PKT_BACKUP_BUFFERS_NUM) {
+		skb = alloc_skb(AUDIO_PKT_BUF_SIZE, GFP_ATOMIC);
+		if (!skb) {
+			AUDIO_PKT_ERR("%s: failed, size of bkp buffers queue %d\n", __func__,
+				skb_queue_len(&audio_pkt_backup_buffers));
+			break;
+		}
+		skb_queue_tail(&audio_pkt_backup_buffers, skb);
+	}
+}
+
+static struct sk_buff *audio_pkt_get_backup(void)
+{
+	struct sk_buff *buf = skb_dequeue(&audio_pkt_backup_buffers);
+
+	queue_work(system_unbound_wq, &audio_pkt_skb_backup_work);
+	return buf;
+}
 /**
  * audio_pkt_srvc_callback() - Callback from gpr driver
  * adev:	pointer to the gpr device of this audio packet device
@@ -475,15 +505,23 @@ static int audio_pkt_srvc_callback(struct gpr_device *adev,
 	struct sk_buff *skb;
 	struct gpr_hdr *hdr = (struct gpr_hdr *)data;
 	uint16_t hdr_size, pkt_size;
+
 	hdr_size = GPR_PKT_GET_HEADER_BYTE_SIZE(hdr->header);
 	pkt_size = GPR_PKT_GET_PACKET_BYTE_SIZE(hdr->header);
 
-    AUDIO_PKT_INFO("%s: header %d packet %d \n",
+	AUDIO_PKT_INFO("%s: header %d packet %d\n",
 		__func__,hdr_size, pkt_size);
 
 	skb = alloc_skb(pkt_size, GFP_ATOMIC);
-	if (!skb)
-		return -ENOMEM;
+	if (!skb) {
+		dev_err(&adev->dev, "%s: alloc_skb failed pkt_size %d\n", __func__, pkt_size);
+		skb = audio_pkt_get_backup();
+		if (!skb) {
+			dev_err(&adev->dev, "%s: get backup skb buffers failed\n",
+					__func__);
+			return -ENOMEM;
+		}
+	}
 
 	skb_put_data(skb, data, pkt_size);
 
@@ -588,18 +626,19 @@ static int audio_pkt_plaform_driver_register_gpr(struct platform_device *pdev,
 	if (!ap_priv)
 		return -ENOMEM;
 
-	ret = gpr_driver_register(&audio_pkt_driver);
-	if (ret < 0) {
-		dev_err(&pdev->dev, "%s: registering to gpr driver failed, err = %d\n",
-			__func__, ret);
-		goto err;
-	}
-
 	mutex_init(&ap_priv->lock);
 	ap_priv->status = AUDIO_PKT_INIT;
 	ap_priv->ap_dev = audpkt_dev;
 	ap_priv->dev = audpkt_dev->dev;
-err:
+
+	ret = gpr_driver_register(&audio_pkt_driver);
+	if (ret < 0) {
+		dev_err(&pdev->dev, "%s: registering to gpr driver failed, err = %d\n",
+			__func__, ret);
+		ap_priv = NULL;
+		return ret;
+	}
+
 	return ret;
 }
 
@@ -657,6 +696,10 @@ static int audio_pkt_platform_driver_probe(struct platform_device *pdev)
 	skb_queue_head_init(&audpkt_dev->queue);
 	init_waitqueue_head(&audpkt_dev->readq);
 
+	skb_queue_head_init(&audio_pkt_backup_buffers);
+	INIT_WORK(&audio_pkt_skb_backup_work, audio_pkt_alloc_backup);
+	queue_work(system_unbound_wq, &audio_pkt_skb_backup_work);
+
 	cdev_init(&audpkt_dev->cdev, &audio_pkt_fops);
 	audpkt_dev->cdev.owner = THIS_MODULE;
 
@@ -665,14 +708,14 @@ static int audio_pkt_platform_driver_probe(struct platform_device *pdev)
 	if (ret) {
 		AUDIO_PKT_ERR("cdev_add failed for %s ret:%d\n",
 			      audpkt_dev->dev_name, ret);
-		goto free_dev;
+		goto free_work;
 	}
 
 	ret = audio_pkt_plaform_driver_register_gpr(pdev, audpkt_dev);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "%s: Failed to register with gpr, err = %d\n",
 			__func__, ret);
-		goto free_dev;
+		goto free_cdev;
 	}
 
 	platform_set_drvdata(pdev, ap_priv);
@@ -681,7 +724,12 @@ static int audio_pkt_platform_driver_probe(struct platform_device *pdev)
 	goto done;
 	//return of_platform_populate(dev->of_node, NULL, NULL, dev);
 
-free_dev:
+free_cdev:
+	cdev_del(&audpkt_dev->cdev);
+free_work:
+	cancel_work_sync(&audio_pkt_skb_backup_work);
+	skb_queue_purge(&audio_pkt_backup_buffers);
+	ap_priv = NULL;
 	device_destroy(audpkt_dev->audio_pkt_class,audpkt_dev->audio_pkt_major);
 err_device:
 	class_destroy(audpkt_dev->audio_pkt_class);
@@ -706,8 +754,8 @@ done:
  */
 static int audio_pkt_platform_driver_remove(struct platform_device *adev)
 {
-	struct audio_pkt_priv *ap_priv = platform_get_drvdata(adev);
-	struct audio_pkt_device *audpkt_dev = ap_priv->ap_dev;
+	struct audio_pkt_priv *priv = platform_get_drvdata(adev);
+	struct audio_pkt_device *audpkt_dev = priv->ap_dev;
 
 	gpr_driver_unregister(&audio_pkt_driver);
 
@@ -722,6 +770,9 @@ static int audio_pkt_platform_driver_remove(struct platform_device *adev)
 	}
 
 	//of_platform_depopulate(&adev->dev);
+	cancel_work_sync(&audio_pkt_skb_backup_work);
+	skb_queue_purge(&audio_pkt_backup_buffers);
+	ap_priv = NULL;
 	AUDIO_PKT_INFO("Audio Packet Port Driver Removed\n");
 
 	return 0;
