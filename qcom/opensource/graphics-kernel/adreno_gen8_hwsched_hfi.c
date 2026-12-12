@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <dt-bindings/soc/qcom,ipcc.h>
@@ -3100,8 +3100,8 @@ static int check_detached_context_hardware_fences(struct adreno_device *adreno_d
 			id = drawctxt->base.id;
 			ts = (u32)entry->cmd.ts;
 			fence_ts = hdr->out_fence_ts;
-
 			spin_unlock(&drawctxt->lock);
+
 			dev_err(&gmu->pdev->dev,
 				"detached ctx:%d has unsignaled fence ts:%d retired:%d\n",
 				id, ts, fence_ts);
@@ -3110,8 +3110,8 @@ static int check_detached_context_hardware_fences(struct adreno_device *adreno_d
 		}
 		gen8_remove_hw_fence_entry(adreno_dev, entry);
 	}
-	spin_unlock(&drawctxt->lock);
 
+	spin_unlock(&drawctxt->lock);
 	/* Send hardware fences (to TxQueue) that were not dispatched to GMU */
 	list_for_each_entry_safe(entry, tmp, &drawctxt->hw_fence_list, node) {
 

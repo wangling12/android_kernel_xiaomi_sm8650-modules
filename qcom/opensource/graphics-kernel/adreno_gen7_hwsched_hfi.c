@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <dt-bindings/soc/qcom,ipcc.h>
@@ -3330,6 +3330,7 @@ static int check_detached_context_hardware_fences(struct adreno_device *adreno_d
 		}
 		gen7_remove_hw_fence_entry(adreno_dev, entry);
 	}
+
 	spin_unlock(&drawctxt->lock);
 
 	/* Send hardware fences (to TxQueue) that were not dispatched to GMU */

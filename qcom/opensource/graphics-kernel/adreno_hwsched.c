@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/dma-fence-array.h>
@@ -44,6 +44,14 @@ static struct kmem_cache *obj_cache;
 inline bool adreno_hwsched_context_queue_enabled(struct adreno_device *adreno_dev)
 {
 	return test_bit(ADRENO_HWSCHED_CONTEXT_QUEUE, &adreno_dev->hwsched.flags);
+}
+
+static void retire_cmdlist_obj(struct adreno_hwsched *hwsched,
+	struct cmd_list_obj *obj)
+{
+	list_del_init(&obj->node);
+	kmem_cache_free(obj_cache, obj);
+	hwsched->inflight--;
 }
 
 static bool is_cmdobj(struct kgsl_drawobj *drawobj)
@@ -429,8 +437,6 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 	struct kgsl_context *context = drawobj->context;
 	int ret;
 	struct cmd_list_obj *obj;
-	int is_current_rt = rt_task(current);
-	int nice = task_nice(current);
 
 	obj = kmem_cache_alloc(obj_cache, GFP_KERNEL);
 	if (!obj)
@@ -438,19 +444,17 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 
 	mutex_lock(&device->mutex);
 
-	/* Elevating thread’s priority to avoid context switch with holding device mutex */
-	if (!is_current_rt)
-		sched_set_fifo(current);
-
 	if (_abort_submission(adreno_dev)) {
-		ret = -EBUSY;
-		goto done;
+		mutex_unlock(&device->mutex);
+		kmem_cache_free(obj_cache, obj);
+		return -EBUSY;
 	}
 
 
 	if (kgsl_context_detached(context)) {
-		ret = -ENOENT;
-		goto done;
+		mutex_unlock(&device->mutex);
+		kmem_cache_free(obj_cache, obj);
+		return -ENOENT;
 	}
 
 	hwsched->inflight++;
@@ -460,7 +464,9 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 		ret = adreno_active_count_get(adreno_dev);
 		if (ret) {
 			hwsched->inflight--;
-			goto done;
+			mutex_unlock(&device->mutex);
+			kmem_cache_free(obj_cache, obj);
+			return ret;
 		}
 		set_bit(ADRENO_HWSCHED_POWER, &hwsched->flags);
 	}
@@ -477,7 +483,9 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 		}
 
 		hwsched->inflight--;
-		goto done;
+		kmem_cache_free(obj_cache, obj);
+		mutex_unlock(&device->mutex);
+		return ret;
 	}
 
 	if ((hwsched->inflight == 1) &&
@@ -504,13 +512,9 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 	list_add_tail(&obj->node, &hwsched->cmd_list);
 
 done:
-	if (!is_current_rt)
-		sched_set_normal(current, nice);
 	mutex_unlock(&device->mutex);
-	if (ret)
-		kmem_cache_free(obj_cache, obj);
 
-	return ret;
+	return 0;
 }
 
 /**
@@ -1198,11 +1202,7 @@ static void retire_drawobj_list(struct adreno_device *adreno_dev)
 		if (!drawobj_retired(adreno_dev, drawobj))
 			continue;
 
-		list_del_init(&obj->node);
-
-		kmem_cache_free(obj_cache, obj);
-
-		hwsched->inflight--;
+		retire_cmdlist_obj(hwsched, obj);
 	}
 }
 
@@ -1404,9 +1404,7 @@ void adreno_hwsched_replay(struct adreno_device *adreno_dev)
 
 		retired++;
 
-		list_del_init(&obj->node);
-		kmem_cache_free(obj_cache, obj);
-		hwsched->inflight--;
+		retire_cmdlist_obj(hwsched, obj);
 	}
 
 	if (hwsched->recurring_cmdobj) {
