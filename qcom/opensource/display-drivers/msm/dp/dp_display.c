@@ -969,10 +969,10 @@ static int dp_display_send_hpd_notification(struct dp_display_private *dp)
 #ifdef MI_DISPLAY_MODIFY
 	if (dp_display_state_is(DP_STATE_CONNECT_NOTIFIED) && hpd && !dp->debug->skip_uevent) {
 		DP_DEBUG("connection notified already, skip notification\n");
-		goto skip_wait;
+		goto skip;
 	} else if (dp_display_state_is(DP_STATE_DISCONNECT_NOTIFIED) && !hpd && !dp->debug->skip_uevent) {
 		DP_DEBUG("disonnect notified already, skip notification\n");
-		goto skip_wait;
+		goto skip;
 	}
 #else
 	if (dp_display_state_is(DP_STATE_CONNECT_NOTIFIED) && hpd) {
