@@ -1,7 +1,8 @@
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  * Copyright (C) 2013 Red Hat
+
  * Author: Rob Clark <robdclark@gmail.com>
  *
  * This program is free software; you can redistribute it and/or modify it
@@ -402,6 +403,7 @@ static int msm_irq_postinstall(struct drm_device *dev)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
 static int msm_irq_install(struct drm_device *dev, unsigned int irq)
 {
+	struct msm_drm_private *priv = dev->dev_private;
 	int ret;
 
 	if (irq == IRQ_NOTCONNECTED)
@@ -413,9 +415,12 @@ static int msm_irq_install(struct drm_device *dev, unsigned int irq)
 	if (ret)
 		return ret;
 
+	priv->irq_requested = true;
+
 	ret = msm_irq_postinstall(dev);
 	if (ret) {
 		free_irq(irq, dev);
+		priv->irq_requested = false;
 		return ret;
 	}
 
@@ -428,7 +433,10 @@ static void msm_irq_uninstall(struct drm_device *dev)
 	struct msm_kms *kms = priv->kms;
 
 	kms->funcs->irq_uninstall(kms);
-	free_irq(kms->irq, dev);
+	if (priv->irq_requested) {
+		free_irq(kms->irq, dev);
+		priv->irq_requested = false;
+	}
 }
 #else
 static void msm_irq_uninstall(struct drm_device *dev)
@@ -549,9 +557,7 @@ static int msm_drm_uninit(struct device *dev)
 
 	msm_mdss_destroy(ddev);
 
-	ddev->dev_private = NULL;
 	destroy_workqueue(priv->wq);
-	kfree(priv);
 
 	drm_dev_put(ddev);
 
@@ -888,7 +894,6 @@ dbg_init_fail:
 power_init_fail:
 priv_alloc_fail:
 	drm_dev_put(ddev);
-	kfree(priv);
 	return ret;
 }
 
@@ -912,6 +917,7 @@ static int msm_drm_component_init(struct device *dev)
 	INIT_LIST_HEAD(&priv->inactive_list);
 	INIT_LIST_HEAD(&priv->vm_client_list);
 	INIT_LIST_HEAD(&priv->fence_error_client_list);
+	BLOCKING_INIT_NOTIFIER_HEAD(&priv->component_notifier_list);
 	mutex_init(&priv->mm_lock);
 
 	mutex_init(&priv->vm_client_lock);
@@ -939,6 +945,7 @@ static int msm_drm_component_init(struct device *dev)
 		goto fail;
 	}
 
+	msm_drm_notify_components(ddev, MSM_COMP_OBJECT_CREATED);
 	/* Register rotator platform driver only after genpd init */
 	sde_rotator_register();
 	sde_rotator_smmu_driver_register();
@@ -1037,7 +1044,6 @@ mdss_init_fail:
 	sde_dbg_destroy();
 	sde_power_resource_deinit(pdev, &priv->phandle);
 	drm_dev_put(ddev);
-	kfree(priv);
 
 	return ret;
 }
@@ -1097,6 +1103,14 @@ static int msm_open(struct drm_device *dev, struct drm_file *file)
 static void context_close(struct msm_file_private *ctx)
 {
 	kfree(ctx);
+}
+
+static void msm_drm_release(struct drm_device *dev)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+
+	dev->dev_private = NULL;
+	kfree(priv);
 }
 
 static void msm_preclose(struct drm_device *dev, struct drm_file *file)
@@ -1549,6 +1563,42 @@ void msm_mode_object_event_notify(struct drm_mode_object *obj,
 	spin_unlock_irqrestore(&dev->event_lock, flags);
 }
 
+int msm_drm_register_component(struct drm_device *dev, struct notifier_block *nb)
+{
+	struct msm_drm_private *priv;
+
+	if (!dev || !dev->dev_private)
+		return -EINVAL;
+
+	priv = dev->dev_private;
+
+	return blocking_notifier_chain_register(&priv->component_notifier_list, nb);
+}
+
+int msm_drm_unregister_component(struct drm_device *dev, struct notifier_block *nb)
+{
+	struct msm_drm_private *priv;
+
+	if (!dev || !dev->dev_private)
+		return -EINVAL;
+
+	priv = dev->dev_private;
+
+	return blocking_notifier_chain_unregister(&priv->component_notifier_list, nb);
+}
+
+int msm_drm_notify_components(struct drm_device *dev, enum msm_component_event event)
+{
+	struct msm_drm_private *priv;
+
+	if (!dev || !dev->dev_private)
+		return -EINVAL;
+
+	priv = dev->dev_private;
+
+	return blocking_notifier_call_chain(&priv->component_notifier_list, event, NULL);
+}
+
 static int msm_release(struct inode *inode, struct file *filp)
 {
 	struct drm_file *file_priv;
@@ -1821,6 +1871,7 @@ static struct drm_driver msm_driver = {
 	.open               = msm_open,
 	.postclose          = msm_postclose,
 	.lastclose          = msm_lastclose,
+	.release	    = msm_drm_release,
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
 	.irq_handler        = msm_irq,
 	.irq_preinstall     = msm_irq_preinstall,
@@ -2410,35 +2461,43 @@ static int __init msm_drm_register(void)
 		return -EINVAL;
 
 	DBG("init");
+	platform_driver_register(&msm_platform_driver);
+	msm_lease_drm_register();
 	sde_rsc_rpmh_register();
 	sde_rsc_register();
 	msm_smmu_driver_init();
 	sde_wb_register();
-	platform_driver_register(&msm_platform_driver);
 	dsi_display_register();
 	msm_hdcp_register();
+	dp_sim_register();
 	dp_display_register();
 	msm_dsi_register();
 	msm_edp_register();
 	msm_hdmi_register();
+	sde_shd_register();
+	sde_shp_register();
 	return 0;
 }
 
 static void __exit msm_drm_unregister(void)
 {
 	DBG("fini");
-	sde_wb_unregister();
-	msm_hdmi_unregister();
-	msm_edp_unregister();
-	msm_dsi_unregister();
-	sde_rotator_smmu_driver_unregister();
-	sde_rotator_unregister();
-	msm_smmu_driver_cleanup();
-	msm_hdcp_unregister();
-	dp_display_unregister();
-	dsi_display_unregister();
-	sde_rsc_unregister();
-	platform_driver_unregister(&msm_platform_driver);
+	sde_shp_unregister();
+	sde_shd_unregister();
+    msm_hdmi_unregister();
+    msm_edp_unregister();
+    msm_dsi_unregister();
+    dp_display_unregister();
+    msm_hdcp_unregister();
+    dp_sim_unregister();
+    dsi_display_unregister();
+    sde_wb_unregister();
+    sde_rotator_smmu_driver_unregister();
+    sde_rotator_unregister();
+    msm_smmu_driver_cleanup();
+    sde_rsc_unregister();
+    msm_lease_drm_unregister();
+    platform_driver_unregister(&msm_platform_driver);
 }
 
 module_init(msm_drm_register);

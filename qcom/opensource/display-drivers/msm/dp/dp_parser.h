@@ -198,11 +198,15 @@ static inline char *dp_phy_aux_config_type_to_string(u32 cfg_type)
  * @has_mst_sideband: MST sideband feature enable status
  * @dp_mst_lm_merge_en: enables utilization of lm_merge for MST
  * @gpio_aux_switch: presence GPIO AUX switch status
+ * @no_aux_switch: presence AUX switch status
+ * @max_lane_count: maximum number of physical main link lanes could be used
  * @dsc_feature_enable: DSC feature enable status
  * @fec_feature_enable: FEC feature enable status
  * @dsc_continuous_pps: PPS sent every frame by HW
  * @has_widebus: widebus (2PPC) feature eanble status
-  *@mst_fixed_port: mst port_num reserved for fixed topology
+ * @force_connect_mode: force dp in connect mode
+ * @audio_en: DP audio is enabled, DP audio is off unless set in DT
+ * @mst_fixed_port: mst port_num reserved for fixed topology
  * @qos_cpu_mask: CPU mask for QOS
  * @qos_cpu_latency: CPU Latency setting for QOS
  * @swing_hbr2_3: Voltage swing levels for HBR2 and HBR3 rates
@@ -234,11 +238,20 @@ struct dp_parser {
 	bool has_mst;
 	bool has_mst_sideband;
 	bool dp_mst_lm_merge_en;
+
 	bool dsc_feature_enable;
 	bool fec_feature_enable;
 	bool dsc_continuous_pps;
 	bool has_widebus;
 	bool gpio_aux_switch;
+
+	bool no_aux_switch;
+	bool lphw_hpd;
+	bool hdcp_en;
+	u32 max_lane_count;
+
+	bool force_connect_mode;
+	bool audio_en;
 	u32 mst_fixed_port[MAX_DP_MST_STREAMS];
 	u32 qos_cpu_mask;
 	unsigned long qos_cpu_latency;
@@ -249,6 +262,7 @@ struct dp_parser {
 	u8 *swing_hbr_rbr;
 	u8 *pre_emp_hbr_rbr;
 	bool valid_lt_params;
+
 	const char *mst_fixed_display_type[MAX_DP_MST_STREAMS];
 	const char *display_type;
 

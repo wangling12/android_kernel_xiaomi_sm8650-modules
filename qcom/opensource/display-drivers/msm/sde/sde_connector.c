@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -32,6 +32,7 @@
 #include "mi_dsi_display.h"
 #include "mi_disp_lhbm.h"
 #endif
+#include <shd_drm.h>
 
 #define BL_NODE_NAME_SIZE 32
 #define HDR10_PLUS_VSIF_TYPE_CODE      0x81
@@ -102,6 +103,26 @@ static const struct drm_prop_enum_list e_bpp_mode[] = {
 	{MSM_DISPLAY_PIXEL_FORMAT_RGB101010, "dsi_30bpp"},
 };
 
+struct dsi_display *_sde_connector_get_display(struct sde_connector *c_conn)
+{
+	struct dsi_display *display = NULL;
+	struct shd_display *shd_display;
+
+	if (!c_conn) {
+		SDE_ERROR("invalid c_conn\n");
+		return 0;
+	}	
+
+	if (c_conn->shared) {
+		shd_display = c_conn->display;
+		display = shd_display->dsi_base;
+	} else {
+		display = (struct dsi_display *)c_conn->display;
+	}
+
+	return display;
+}
+
 static void sde_dimming_bl_notify(struct sde_connector *conn, struct dsi_backlight_config *config)
 {
 	struct drm_event event;
@@ -164,7 +185,10 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 			(bd->props.state & BL_CORE_SUSPENDED))
 		brightness = 0;
 
-	display = (struct dsi_display *) c_conn->display;
+	display = _sde_connector_get_display(c_conn);
+	if (!display)
+		return 0;
+
 	if (brightness > display->panel->bl_config.brightness_max_level)
 		brightness = display->panel->bl_config.brightness_max_level;
 	if (brightness > c_conn->thermal_max_brightness)
@@ -214,14 +238,12 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 		SDE_ATRACE_INT("backlight_brightness", bl_lvl);
 #endif
 		rc = c_conn->ops.set_backlight(&c_conn->base,
-				c_conn->display, bl_lvl);
-
-		if (!rc) {
+				display, bl_lvl);
+		if (!rc)
 			sde_dimming_bl_notify(c_conn, &display->panel->bl_config);
-			if (c_conn->base.state && c_conn->base.state->crtc) {
-				sde_crtc_backlight_notify(c_conn->base.state->crtc, brightness,
-					display->panel->bl_config.brightness_max_level);
-			}
+		if (c_conn->base.state && c_conn->base.state->crtc) {
+			sde_crtc_backlight_notify(c_conn->base.state->crtc, brightness,
+						  display->panel->bl_config.brightness_max_level);
 		}
 		c_conn->unset_bl_level = 0;
 	}
@@ -269,17 +291,21 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 	struct dsi_backlight_config *bl_config;
 	struct sde_kms *sde_kms;
 	static int display_count;
+
 	char bl_node_name[BL_NODE_NAME_SIZE];
 
 	sde_kms = sde_connector_get_kms(&c_conn->base);
 	if (!sde_kms) {
 		SDE_ERROR("invalid kms\n");
 		return -EINVAL;
-	} else if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI) {
+	} else if (!c_conn->ops.set_backlight) {
 		return 0;
 	}
 
-	display = (struct dsi_display *) c_conn->display;
+	display = _sde_connector_get_display(c_conn);
+	if (!display)
+		return 0;
+
 	bl_config = &display->panel->bl_config;
 
 	if (bl_config->type != DSI_BACKLIGHT_DCS &&
@@ -394,8 +420,8 @@ int sde_connector_register_event(struct drm_connector *connector,
 
 	/* optionally notify display of event registration */
 	if (c_conn->ops.enable_event && c_conn->display)
-		c_conn->ops.enable_event(connector, event_idx,
-				cb_func != NULL, c_conn->display);
+		c_conn->ops.enable_event(connector, event_idx, cb_func != NULL,
+					_sde_connector_get_display(c_conn));
 	return 0;
 }
 
@@ -505,6 +531,12 @@ static void sde_connector_get_avail_res_info(struct drm_connector *conn,
 		avail_res->num_dsc = sde_kms->catalog->dsc_count;
 
 	avail_res->max_mixer_width = sde_kms->catalog->max_mixer_width;
+}
+
+void sde_connector_get_avail_res_info_shd(struct drm_connector *conn,
+					  struct msm_resource_caps_info *avail_res)
+{
+	sde_connector_get_avail_res_info(conn, avail_res);
 }
 
 int sde_connector_set_msm_mode(struct drm_connector_state *conn_state,
@@ -780,7 +812,10 @@ static int _sde_connector_update_dimming_bl_lut(struct sde_connector *c_conn,
 		return -EINVAL;
 	}
 
-	dsi_display = c_conn->display;
+	dsi_display = _sde_connector_get_display(c_conn);
+	if (!dsi_display)
+		return 0;
+
 	if (!dsi_display || !dsi_display->panel) {
 		SDE_ERROR("Invalid params(s) dsi_display %pK, panel %pK\n",
 			dsi_display,
@@ -817,7 +852,10 @@ static int _sde_connector_update_dimming_ctrl(struct sde_connector *c_conn,
 		return -EINVAL;
 	}
 
-	dsi_display = c_conn->display;
+	dsi_display = _sde_connector_get_display(c_conn);
+	if (!dsi_display)
+		return 0;
+
 	if (!dsi_display || !dsi_display->panel) {
 		SDE_ERROR("Invalid params(s) dsi_display %pK, panel %pK\n",
 			dsi_display,
@@ -855,7 +893,10 @@ static int _sde_connector_update_dimming_min_bl(struct sde_connector *c_conn,
 		return -EINVAL;
 	}
 
-	dsi_display = c_conn->display;
+	dsi_display = _sde_connector_get_display(c_conn);
+	if (!dsi_display)
+		return 0;
+
 	if (!dsi_display || !dsi_display->panel) {
 		SDE_ERROR("Invalid params(s) dsi_display %pK, panel %pK\n",
 			dsi_display,
@@ -886,7 +927,10 @@ static int _sde_connector_update_bl_scale(struct sde_connector *c_conn)
 		return -EINVAL;
 	}
 
-	dsi_display = c_conn->display;
+	dsi_display = _sde_connector_get_display(c_conn);
+	if (!dsi_display)
+		return 0;
+
 	if (!dsi_display || !dsi_display->panel) {
 		SDE_ERROR("Invalid params(s) dsi_display %pK, panel %pK\n",
 			dsi_display,
@@ -1114,7 +1158,9 @@ int sde_connector_pre_kickoff(struct drm_connector *connector)
 		return -EINVAL;
 	}
 
-	display = (struct dsi_display *)c_conn->display;
+	display = _sde_connector_get_display(c_conn);
+	if (!display)
+		return 0;
 
 #ifdef MI_DISPLAY_MODIFY
 	mi_sde_connector_ip_N2(connector);
@@ -1216,7 +1262,9 @@ void sde_connector_helper_bridge_disable(struct drm_connector *connector)
 #endif
 	c_conn = to_sde_connector(connector);
 	if (c_conn->connector_type == DRM_MODE_CONNECTOR_DSI) {
-		display = (struct dsi_display *) c_conn->display;
+		display = _sde_connector_get_display(c_conn);
+		if (!display)
+			return;
 		poms_pending = display->poms_pending;
 	}
 
@@ -1316,8 +1364,9 @@ void sde_connector_helper_bridge_enable(struct drm_connector *connector)
 	}
 
 	c_conn = to_sde_connector(connector);
-	display = (struct dsi_display *) c_conn->display;
-
+	display = _sde_connector_get_display(c_conn);
+	if (!display)
+		return;
 	/*
 	 * Special handling for some panels which need atleast
 	 * one frame to be transferred to GRAM before enabling backlight.
@@ -1351,7 +1400,9 @@ int sde_connector_clk_ctrl(struct drm_connector *connector, bool enable)
 	}
 
 	c_conn = to_sde_connector(connector);
-	display = (struct dsi_display *) c_conn->display;
+	display = _sde_connector_get_display(c_conn);
+	if (!display)
+		return 0;
 
 	if (display && c_conn->ops.clk_ctrl)
 		rc = c_conn->ops.clk_ctrl(display->mdp_clk_handle,
@@ -2307,6 +2358,60 @@ int sde_connector_helper_reset_custom_properties(
 	return 0;
 }
 
+int sde_connector_helper_mode_change_commit(struct drm_connector *conn)
+{
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_state *state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_connector_state *conn_state;
+	int ret;
+
+	state = drm_atomic_state_alloc(conn->dev);
+	if (!state)
+		return -ENOMEM;
+
+	drm_modeset_acquire_init(&ctx, 0);
+	state->acquire_ctx = &ctx;
+retry:
+	conn_state = drm_atomic_get_connector_state(state, conn);
+	if (IS_ERR(conn_state)) {
+		ret = PTR_ERR(conn_state);
+		goto end;
+	}
+
+	if (!conn_state->crtc) {
+		ret = 0;
+		goto end;
+	}
+
+	crtc_state = drm_atomic_get_crtc_state(state, conn_state->crtc);
+	if (IS_ERR(crtc_state)) {
+		ret = PTR_ERR(crtc_state);
+		goto end;
+	}
+
+	if (!crtc_state->active) {
+		ret = 0;
+		goto end;
+	}
+
+	crtc_state->mode_changed = true;
+
+	ret = drm_atomic_commit(state);
+end:
+	if (ret == -EDEADLK) {
+		drm_atomic_state_clear(state);
+		drm_modeset_backoff(&ctx);
+		goto retry;
+	}
+
+	drm_atomic_state_put(state);
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+
+	return ret;
+}
+
 static int _sde_connector_lm_preference(struct sde_connector *sde_conn,
 		 struct sde_kms *sde_kms, uint32_t disp_type)
 {
@@ -2759,11 +2864,29 @@ static int sde_connector_init_debugfs(struct drm_connector *connector)
 
 static int sde_connector_late_register(struct drm_connector *connector)
 {
-	return sde_connector_init_debugfs(connector);
+	struct sde_connector *c_conn = to_sde_connector(connector);
+	int rc = 0;
+
+	if (c_conn->ops.late_register)
+		rc = c_conn->ops.late_register(connector);
+
+	if (rc) {
+		SDE_ERROR_CONN(c_conn, "connector %s late register failed ! rc=%d\n",
+			       connector->name, rc);
+	}
+
+	rc = sde_connector_init_debugfs(connector);
+
+	return rc;
 }
 
 static void sde_connector_early_unregister(struct drm_connector *connector)
 {
+	struct sde_connector *c_conn = to_sde_connector(connector);
+
+	if (c_conn->ops.early_unregister)
+		c_conn->ops.early_unregister(connector);
+
 	/* debugfs under connector->debugfs are deleted by drm_debugfs */
 }
 
@@ -3013,7 +3136,9 @@ int sde_connector_esd_status(struct drm_connector *conn)
 	if (!sde_conn || !sde_conn->ops.check_status)
 		return ret;
 
-	display = sde_conn->display;
+	display = _sde_connector_get_display(sde_conn);
+	if (!display)
+		return 0;
 
 	/* protect this call with ESD status check call */
 	mutex_lock(&sde_conn->lock);
@@ -3359,7 +3484,7 @@ static int _sde_connector_install_properties(struct drm_device *dev,
 			DRM_MODE_PROP_IMMUTABLE, CONNECTOR_PROP_MODE_INFO);
 
 	if (connector_type == DRM_MODE_CONNECTOR_DSI) {
-		dsi_display = (struct dsi_display *)(display);
+		dsi_display = _sde_connector_get_display(c_conn);
 		if (dsi_display && dsi_display->panel) {
 			msm_property_install_blob(&c_conn->property_info,
 				"dimming_bl_lut", DRM_MODE_PROP_BLOB,
@@ -3515,8 +3640,8 @@ static int _sde_connector_install_properties(struct drm_device *dev,
 			ARRAY_SIZE(e_power_mode), 0,
 			CONNECTOR_PROP_LP);
 
-	if (connector_type == DRM_MODE_CONNECTOR_DSI) {
-		dsi_display = (struct dsi_display *)(display);
+	if ((connector_type == DRM_MODE_CONNECTOR_DSI) && !(c_conn->shared)) {
+		dsi_display = _sde_connector_get_display(c_conn);
 		if (dsi_display && dsi_display->panel) {
 			msm_property_install_range(&c_conn->property_info, "brightness",
 			0x0, 0, 0xFFFF, 0,
@@ -3536,7 +3661,7 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 		void *display,
 		const struct sde_connector_ops *ops,
 		int connector_poll,
-		int connector_type)
+		int connector_type, bool shared)
 {
 	struct msm_drm_private *priv;
 	struct sde_kms *sde_kms;
@@ -3576,6 +3701,7 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 
 	spin_lock_init(&c_conn->event_lock);
 
+	c_conn->shared = shared;
 	c_conn->panel = panel;
 	c_conn->connector_type = connector_type;
 	c_conn->encoder = encoder;
@@ -3827,21 +3953,4 @@ int sde_connector_event_notify(struct drm_connector *connector, uint32_t type,
 			connector->base.id, type, val);
 
 	return ret;
-}
-
-bool sde_connector_is_line_insertion_supported(struct sde_connector *sde_conn)
-{
-	struct dsi_display *display = NULL;
-
-	if (!sde_conn)
-		return false;
-
-	if (sde_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
-		return false;
-
-	display = (struct dsi_display *)sde_conn->display;
-	if (!display || !display->panel)
-		return false;
-
-	return display->panel->host_config.line_insertion_enable;
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -449,6 +449,18 @@ struct sde_connector_ops {
 	 */
 	int (*get_panel_scan_line)(void *display, u16 *scan_line, ktime_t *scan_line_ts);
 
+	/**
+	 * late_register - additional register for the connector
+	 * @connector: Pointer to drm connector structure
+	 */
+	int (*late_register)(struct drm_connector *connector);
+
+	/**
+	 * late_register - additional unregister for the connector
+	 * @connector: Pointer to drm connector structure
+	 */
+	void (*early_unregister)(struct drm_connector *connector);
+
 };
 
 /**
@@ -582,6 +594,7 @@ struct sde_misr_sign {
  * @previous_misr_sign: store previous misr signature
  * @hwfence_wb_retire_fences_enable: enable hw-fences for wb retire-fence
  * @max_mode_width: max width of all available modes
+ * @shared: If a connector is sharing resource of its parent
  */
 struct sde_connector {
 	struct drm_connector base;
@@ -675,6 +688,7 @@ struct sde_connector {
 	struct mi_layer_flags mi_layer_flags;
 #endif
 	u32 max_mode_width;
+	bool shared;
 };
 
 /**
@@ -965,6 +979,7 @@ int sde_connector_set_property_for_commit(struct drm_connector *connector,
  * @ops: Pointer to callback operations function table
  * @connector_poll: Set to appropriate DRM_CONNECTOR_POLL_ setting
  * @connector_type: Set to appropriate DRM_MODE_CONNECTOR_ type
+ * @shared: Flag to identify if a connector is sharing resource of its parent in SHD
  * Returns: Pointer to newly created drm connector struct
  */
 struct drm_connector *sde_connector_init(struct drm_device *dev,
@@ -973,7 +988,7 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 		void *display,
 		const struct sde_connector_ops *ops,
 		int connector_poll,
-		int connector_type);
+		int connector_type, bool shared);
 
 /**
  * sde_connector_fence_error_ctx_signal - sde fence error context update for retire fence
@@ -1202,6 +1217,13 @@ int sde_connector_helper_reset_custom_properties(
 		struct drm_connector_state *connector_state);
 
 /**
+ * sde_connector_helper_mode_change_commit - null commit with mode changed set
+ * @connector: Pointer to DRM connector object
+ * Returns: 0 on success, negative errno on failure
+ */
+int sde_connector_helper_mode_change_commit(struct drm_connector *conn);
+
+/**
  * sde_connector_state_get_mode_info - get information of the current mode
  *                               in the given connector state.
  * conn_state: Pointer to the DRM connector state object
@@ -1402,18 +1424,17 @@ const char *sde_conn_get_topology_name(struct drm_connector *conn,
 		struct msm_display_topology topology);
 
 /*
- * sde_connector_is_line_insertion_supported - get line insertion
- * feature bit value from panel
- * @sde_conn:    Pointer to sde connector structure
- * @Return: line insertion support status
- */
-bool sde_connector_is_line_insertion_supported(struct sde_connector *sde_conn);
-
-/*
  * sde_connector_report_panel_dead - report panel dead notification
  * @sde_conn:    Pointer to sde connector structure
  * @skip_pre_kickoff: boolean to skip pre kickoff
  */
 void sde_connector_report_panel_dead(struct sde_connector *conn, bool skip_pre_kickoff);
+
+/**
+ * _sde_connector_get_display - get dsi display according to connector
+ * @c_conn: Pointer to sde connector struct
+ * @Return: pointer to dsi display
+ */
+struct dsi_display *_sde_connector_get_display(struct sde_connector *c_conn);
 
 #endif /* _SDE_CONNECTOR_H_ */

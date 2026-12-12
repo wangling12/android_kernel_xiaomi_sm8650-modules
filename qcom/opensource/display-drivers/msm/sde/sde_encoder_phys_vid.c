@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -943,6 +943,7 @@ static int _sde_encoder_phys_vid_wait_for_vblank(
 	struct sde_hw_ctl *hw_ctl;
 	u32 flush_register = 0xebad;
 	bool timeout = false;
+	bool is_skip = false;
 
 	if (!phys_enc || !phys_enc->hw_ctl) {
 		pr_err("invalid encoder\n");
@@ -956,14 +957,24 @@ static int _sde_encoder_phys_vid_wait_for_vblank(
 #endif
 	conn = phys_enc->connector;
 
+	if (!sde_encoder_is_bridge_enabled(phys_enc->parent)) {
+		SDE_INFO("Skipped, enc%d bridge is not enabled\n",
+				DRMID(phys_enc->parent));
+		is_skip = true;
+		goto skip;
+	}
+
 	wait_info.wq = &phys_enc->pending_kickoff_wq;
 	wait_info.atomic_cnt = &phys_enc->pending_kickoff_cnt;
 	wait_info.timeout_ms = phys_enc->kickoff_timeout_ms;
 
+	mutex_lock(phys_enc->vblank_ctl_lock);
 	/* Wait for kickoff to complete */
 	ret = sde_encoder_helper_wait_for_irq(phys_enc, INTR_IDX_VSYNC,
 			&wait_info);
+	mutex_unlock(phys_enc->vblank_ctl_lock);
 
+skip:
 	/*
 	 * if hwfencing enabled, try again to wait for up to the extended timeout time in
 	 * increments as long as fence has not been signaled.
@@ -991,16 +1002,25 @@ static int _sde_encoder_phys_vid_wait_for_vblank(
 
 		SDE_EVT32(DRMID(phys_enc->parent), new_cnt, flush_register, ret,
 				SDE_EVTLOG_FUNC_CASE1);
+	} else if (is_skip) {
+		new_cnt = atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
+		SDE_EVT32(DRMID(phys_enc->parent), new_cnt, ret, SDE_EVTLOG_FUNC_CASE2);
 	}
 
-	if (notify && timeout && atomic_add_unless(&phys_enc->pending_retire_fence_cnt, -1, 0)
+	if (notify && (timeout || is_skip) && atomic_add_unless(&phys_enc->pending_retire_fence_cnt, -1, 0)
 			&& phys_enc->parent_ops.handle_frame_done) {
 		phys_enc->parent_ops.handle_frame_done(phys_enc->parent, phys_enc, event);
 
-		/* notify only on actual timeout cases */
-		if ((ret == -ETIMEDOUT) && sde_encoder_recovery_events_enabled(phys_enc->parent))
-			sde_connector_event_notify(conn, DRM_EVENT_SDE_HW_RECOVERY,
-				sizeof(uint8_t), SDE_RECOVERY_HARD_RESET);
+		if (ret == -ETIMEDOUT) {
+			SDE_INFO("enc%d Wait for vblank timeout %lldms\n", DRMID(phys_enc->parent),
+								wait_info.timeout_ms);
+			/* notify only on actual timeout cases */
+			if (sde_encoder_recovery_events_enabled(phys_enc->parent)) {
+				SDE_INFO("enc%d notify hw recovery.\n", DRMID(phys_enc->parent));
+				sde_connector_event_notify(conn, DRM_EVENT_SDE_HW_RECOVERY,
+					sizeof(uint8_t), SDE_RECOVERY_HARD_RESET);
+			}
+		}
 	}
 
 	SDE_EVT32(DRMID(phys_enc->parent), event, notify, timeout, ret,
@@ -1038,8 +1058,6 @@ static int sde_encoder_phys_vid_wait_for_commit_done(
 	int rc;
 
 	rc =  _sde_encoder_phys_vid_wait_for_vblank(phys_enc, true);
-	if (rc)
-		sde_encoder_helper_phys_reset(phys_enc);
 
 	/* Update TxQ for the incoming frame */
 	sde_encoder_phys_vid_update_txq(phys_enc);

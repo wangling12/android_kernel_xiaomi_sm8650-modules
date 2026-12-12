@@ -2083,7 +2083,7 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 				display,
 				&wb_ops,
 				DRM_CONNECTOR_POLL_HPD,
-				DRM_MODE_CONNECTOR_VIRTUAL);
+				DRM_MODE_CONNECTOR_VIRTUAL, false);
 		if (connector) {
 			priv->encoders[priv->num_encoders++] = encoder;
 			priv->connectors[priv->num_connectors++] = connector;
@@ -2126,7 +2126,7 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 					display,
 					&dsi_ops,
 					DRM_CONNECTOR_POLL_HPD,
-					DRM_MODE_CONNECTOR_DSI);
+					DRM_MODE_CONNECTOR_DSI, false);
 		if (connector) {
 			priv->encoders[priv->num_encoders++] = encoder;
 			priv->connectors[priv->num_connectors++] = connector;
@@ -2202,7 +2202,7 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 					display,
 					&dp_ops,
 					DRM_CONNECTOR_POLL_HPD,
-					DRM_MODE_CONNECTOR_DisplayPort);
+					DRM_MODE_CONNECTOR_DisplayPort, false);
 		if (connector) {
 			priv->encoders[priv->num_encoders++] = encoder;
 			priv->connectors[priv->num_connectors++] = connector;
@@ -2233,6 +2233,9 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 			}
 			priv->encoders[priv->num_encoders++] = encoder;
 		}
+
+		dp_display_force_connect_init(display);
+		dp_display_flush_mst_probe(display);
 	}
 
 	return 0;
@@ -3385,7 +3388,10 @@ static int sde_kms_atomic_check(struct msm_kms *kms,
 {
 	struct sde_kms *sde_kms;
 	struct drm_device *dev;
+	struct drm_connector *connector;
+	struct drm_connector_state *conn_state;
 	int ret;
+	int i;
 
 	if (!kms || !state)
 		return -EINVAL;
@@ -3398,6 +3404,21 @@ static int sde_kms_atomic_check(struct msm_kms *kms,
 		SDE_DEBUG("suspended, skip atomic_check\n");
 		ret = -EBUSY;
 		goto end;
+	}
+
+	/*
+	 * For static MST force_connect_mode: during the set_mst(false)->probe
+	 * window, connectors are temporarily UNREGISTERED. Return -EBUSY so
+	 * that userspace (e.g. NullCommit) can retry after the probe completes
+	 * and re-registers the connectors, rather than failing with -EINVAL.
+	 */
+	for_each_new_connector_in_state(state, connector, conn_state, i) {
+		if (connector->registration_state == DRM_CONNECTOR_UNREGISTERED) {
+			SDE_DEBUG("conn:%d unregistered (MST probe in progress), defer\n",
+				 connector->base.id);
+			ret = -EBUSY;
+			goto end;
+		}
 	}
 
 	ret = sde_kms_check_vm_request(kms, state);
@@ -4374,7 +4395,7 @@ static int sde_kms_pm_resume(struct device *dev)
 	struct sde_kms *sde_kms;
 	struct drm_encoder *enc;
 	struct drm_modeset_acquire_ctx ctx;
-	int ret, i;
+	int ret, i, lock_ret;
 
 	if (!dev)
 		return -EINVAL;
@@ -4415,10 +4436,27 @@ retry:
 		for (i = 0; i < TEARDOWN_DEADLOCK_RETRY_MAX; i++) {
 			ret = drm_atomic_helper_commit_duplicated_state(
 					sde_kms->suspend_state, &ctx);
-			if (ret != -EDEADLK)
+			if (ret == -EDEADLK) {
+				drm_modeset_backoff(&ctx);
+			} else if (ret == -EBUSY) {
+				SDE_INFO("restore state EBUSY (MST probe), retry %d/%d\n",
+						i + 1, TEARDOWN_DEADLOCK_RETRY_MAX);
+				drm_modeset_drop_locks(&ctx);
+				msleep(MST_PROBE_WAIT_MS);
+				do {
+					lock_ret = drm_modeset_lock_all_ctx(ddev, &ctx);
+					if (lock_ret == -EDEADLK)
+						drm_modeset_backoff(&ctx);
+				} while (lock_ret == -EDEADLK);
+				if (lock_ret != 0) {
+					SDE_ERROR("failed to reacquire modeset locks after MST probe wait, ret=%d\n",
+							lock_ret);
+					ret = lock_ret;
+					break;
+				}
+			} else {
 				break;
-
-			drm_modeset_backoff(&ctx);
+			}
 		}
 
 		if (ret < 0)

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -169,6 +169,7 @@ static int dp_sim_read_edid(struct dp_sim_device *sim_dev,
 {
 	u8 *buf = (u8 *)msg->buffer;
 	u32 addr;
+	size_t size;
 
 	if (!sim_dev->port_num || !msg->size)
 		return 0;
@@ -179,8 +180,11 @@ static int dp_sim_read_edid(struct dp_sim_device *sim_dev,
 			memcpy(msg->buffer, &sim_dev->ports[0].edid[addr],
 					msg->size);
 		} else if (addr < sim_dev->ports[0].edid_size) {
-			memcpy(msg->buffer, &sim_dev->ports[0].edid[addr],
-					sim_dev->ports[0].edid_size - addr);
+			size = sim_dev->ports[0].edid_size - addr;
+			memcpy(msg->buffer, &sim_dev->ports[0].edid[addr], size);
+			memset(msg->buffer + size, 0, msg->size - size);
+		} else {
+			memset(msg->buffer, 0, msg->size);
 		}
 		sim_dev->edid_addr += msg->size;
 		sim_dev->edid_addr &= 0xFF;
@@ -323,6 +327,20 @@ static void dp_sim_host_hpd_irq(void *host_dev)
 		sim_dev->hpd_cb(sim_dev->host_dev, true, true);
 }
 
+int dp_sim_get_sim_mode(struct dp_aux_bridge *bridge, u32 *sim_mode)
+{
+	struct dp_sim_device *sim_dev;
+
+	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
+		return -EINVAL;
+
+	sim_dev = to_dp_sim_dev(bridge);
+
+	*sim_mode = sim_dev->sim_mode;
+
+	return 0;
+}
+
 int dp_sim_set_sim_mode(struct dp_aux_bridge *bridge, u32 sim_mode)
 {
 	struct dp_sim_device *sim_dev;
@@ -332,9 +350,7 @@ int dp_sim_set_sim_mode(struct dp_aux_bridge *bridge, u32 sim_mode)
 
 	sim_dev = to_dp_sim_dev(bridge);
 
-	mutex_lock(&sim_dev->lock);
 	sim_dev->sim_mode = sim_mode;
-	mutex_unlock(&sim_dev->lock);
 
 	return 0;
 }
@@ -351,15 +367,11 @@ int dp_sim_update_port_num(struct dp_aux_bridge *bridge, u32 port_num)
 	sim_dev = to_dp_sim_dev(bridge);
 	DP_INFO("Update port count from %d to %d\n", sim_dev->port_num, port_num);
 
-	mutex_lock(&sim_dev->lock);
-
 	if (port_num > sim_dev->port_num) {
 		ports = devm_kzalloc(sim_dev->dev,
 				port_num * sizeof(*ports), GFP_KERNEL);
-		if (!ports) {
-			rc = -ENOMEM;
-			goto bail;
-		}
+		if (!ports)
+			return -ENOMEM;
 
 		memcpy(ports, sim_dev->ports,
 				sim_dev->port_num * sizeof(*ports));
@@ -379,12 +391,9 @@ int dp_sim_update_port_num(struct dp_aux_bridge *bridge, u32 port_num)
 	rc = dp_mst_sim_update(sim_dev->bridge.mst_ctx,
 			port_num, sim_dev->ports);
 	if (rc)
-		goto bail;
+		return rc;
 
 	sim_dev->current_port_num = port_num;
-
-bail:
-	mutex_unlock(&sim_dev->lock);
 
 	return rc;
 }
@@ -393,29 +402,20 @@ int dp_sim_update_port_status(struct dp_aux_bridge *bridge,
 		int port, enum drm_connector_status status)
 {
 	struct dp_sim_device *sim_dev;
-	int rc;
 
 	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
 
-	mutex_lock(&sim_dev->lock);
-
-	if (port < 0 || port >= sim_dev->current_port_num) {
-		rc = -EINVAL;
-		goto bail;
-	}
+	if (port < 0 || port >= sim_dev->current_port_num)
+		return -EINVAL;
 
 	sim_dev->ports[port].pdt = (status == connector_status_connected) ?
 			DP_PEER_DEVICE_SST_SINK : DP_PEER_DEVICE_NONE;
 
-	rc = dp_mst_sim_update(sim_dev->bridge.mst_ctx, sim_dev->current_port_num, sim_dev->ports);
-
-bail:
-	mutex_unlock(&sim_dev->lock);
-
-	return rc;
+	return dp_mst_sim_update(sim_dev->bridge.mst_ctx,
+			sim_dev->current_port_num, sim_dev->ports);
 }
 
 int dp_sim_update_port_edid(struct dp_aux_bridge *bridge,
@@ -423,19 +423,14 @@ int dp_sim_update_port_edid(struct dp_aux_bridge *bridge,
 {
 	struct dp_sim_device *sim_dev;
 	struct dp_mst_sim_port *sim_port;
-	int rc;
 
 	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
 
-	mutex_lock(&sim_dev->lock);
-
-	if (port < 0 || port >= sim_dev->current_port_num) {
-		rc = -EINVAL;
-		goto bail;
-	}
+	if (port < 0 || port >= sim_dev->current_port_num)
+		return -EINVAL;
 
 	sim_port = &sim_dev->ports[port];
 
@@ -453,11 +448,8 @@ int dp_sim_update_port_edid(struct dp_aux_bridge *bridge,
 
 	memcpy((u8 *)sim_port->edid, edid, size);
 
-	rc = dp_mst_sim_update(sim_dev->bridge.mst_ctx, sim_dev->current_port_num, sim_dev->ports);
-bail:
-	mutex_unlock(&sim_dev->lock);
-
-	return rc;
+	return dp_mst_sim_update(sim_dev->bridge.mst_ctx,
+			sim_dev->current_port_num, sim_dev->ports);
 }
 
 int dp_sim_write_dpcd_reg(struct dp_aux_bridge *bridge,
@@ -470,10 +462,8 @@ int dp_sim_write_dpcd_reg(struct dp_aux_bridge *bridge,
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
-	mutex_lock(&sim_dev->lock);
 	for (i = 0; i < size; i++)
 		dp_sim_write_dpcd(sim_dev, offset + i, dpcd[i]);
-	mutex_unlock(&sim_dev->lock);
 
 	return 0;
 }
@@ -482,17 +472,24 @@ int dp_sim_read_dpcd_reg(struct dp_aux_bridge *bridge,
 		u8 *dpcd, u32 size, u32 offset)
 {
 	struct dp_sim_device *sim_dev;
-	int rc;
 
 	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
-	mutex_lock(&sim_dev->lock);
-	rc = dp_sim_read_dpcd_regs(sim_dev, dpcd, size, offset);
-	mutex_unlock(&sim_dev->lock);
+	return dp_sim_read_dpcd_regs(sim_dev, dpcd, size, offset);
+}
 
-	return rc;
+bool dp_sim_is_skip_mst(struct dp_aux_bridge *bridge)
+{
+	struct dp_sim_device *sim_dev;
+
+	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
+		return false;
+
+	sim_dev = to_dp_sim_dev(bridge);
+
+	return (sim_dev->sim_mode & DP_SIM_MODE_MST) || sim_dev->skip_mst;
 }
 
 static void dp_sim_update_dtd(struct edid *edid,
@@ -556,8 +553,9 @@ static int dp_sim_parse_edid_from_node(struct dp_sim_device *sim_dev,
 {
 	struct dp_mst_sim_port *port;
 	struct drm_display_mode mode_buf, *mode = &mode_buf;
-	u16 h_front_porch, h_pulse_width, h_back_porch;
-	u16 v_front_porch, v_pulse_width, v_back_porch;
+	u32 hdisplay, vdisplay;
+	u32 h_front_porch, h_pulse_width, h_back_porch;
+	u32 v_front_porch, v_pulse_width, v_back_porch;
 	bool h_active_high, v_active_high;
 	u32 flags = 0;
 	int rc;
@@ -572,28 +570,28 @@ static int dp_sim_parse_edid_from_node(struct dp_sim_device *sim_dev,
 		0x01, 0x01, 0x01, 0x01,
 	};
 
-	rc = of_property_read_u16(node, "qcom,mode-h-active",
-					&mode->hdisplay);
+	rc = of_property_read_u32(node, "qcom,mode-h-active",
+					&hdisplay);
 	if (rc) {
 		DP_ERR("failed to read h-active, rc=%d\n", rc);
 		goto fail;
 	}
 
-	rc = of_property_read_u16(node, "qcom,mode-h-front-porch",
+	rc = of_property_read_u32(node, "qcom,mode-h-front-porch",
 					&h_front_porch);
 	if (rc) {
 		DP_ERR("failed to read h-front-porch, rc=%d\n", rc);
 		goto fail;
 	}
 
-	rc = of_property_read_u16(node, "qcom,mode-h-pulse-width",
+	rc = of_property_read_u32(node, "qcom,mode-h-pulse-width",
 					&h_pulse_width);
 	if (rc) {
 		DP_ERR("failed to read h-pulse-width, rc=%d\n", rc);
 		goto fail;
 	}
 
-	rc = of_property_read_u16(node, "qcom,mode-h-back-porch",
+	rc = of_property_read_u32(node, "qcom,mode-h-back-porch",
 					&h_back_porch);
 	if (rc) {
 		DP_ERR("failed to read h-back-porch, rc=%d\n", rc);
@@ -603,28 +601,28 @@ static int dp_sim_parse_edid_from_node(struct dp_sim_device *sim_dev,
 	h_active_high = of_property_read_bool(node,
 					"qcom,mode-h-active-high");
 
-	rc = of_property_read_u16(node, "qcom,mode-v-active",
-					&mode->vdisplay);
+	rc = of_property_read_u32(node, "qcom,mode-v-active",
+					&vdisplay);
 	if (rc) {
 		DP_ERR("failed to read v-active, rc=%d\n", rc);
 		goto fail;
 	}
 
-	rc = of_property_read_u16(node, "qcom,mode-v-front-porch",
+	rc = of_property_read_u32(node, "qcom,mode-v-front-porch",
 					&v_front_porch);
 	if (rc) {
 		DP_ERR("failed to read v-front-porch, rc=%d\n", rc);
 		goto fail;
 	}
 
-	rc = of_property_read_u16(node, "qcom,mode-v-pulse-width",
+	rc = of_property_read_u32(node, "qcom,mode-v-pulse-width",
 					&v_pulse_width);
 	if (rc) {
 		DP_ERR("failed to read v-pulse-width, rc=%d\n", rc);
 		goto fail;
 	}
 
-	rc = of_property_read_u16(node, "qcom,mode-v-back-porch",
+	rc = of_property_read_u32(node, "qcom,mode-v-back-porch",
 					&v_back_porch);
 	if (rc) {
 		DP_ERR("failed to read v-back-porch, rc=%d\n", rc);
@@ -641,6 +639,8 @@ static int dp_sim_parse_edid_from_node(struct dp_sim_device *sim_dev,
 		goto fail;
 	}
 
+	mode->hdisplay = hdisplay;
+	mode->vdisplay = vdisplay;
 	mode->hsync_start = mode->hdisplay + h_front_porch;
 	mode->hsync_end = mode->hsync_start + h_pulse_width;
 	mode->htotal = mode->hsync_end + h_back_porch;
@@ -1075,10 +1075,8 @@ static ssize_t dp_sim_debug_write_hpd(struct file *file,
 	if (kstrtoint(buf, 10, &hpd) != 0)
 		goto end;
 
-	mutex_lock(&debug->lock);
 	if (debug->hpd_cb)
 		debug->hpd_cb(debug->host_dev, !!hpd, false);
-	mutex_unlock(&debug->lock);
 
 end:
 	return len;
@@ -1416,6 +1414,8 @@ static int dp_sim_debug_init(struct dp_sim_device *sim_dev)
 	for (i = 0; i < sim_dev->port_num; i++) {
 		edid_entry = devm_kzalloc(sim_dev->dev,
 				sizeof(*edid_entry), GFP_KERNEL);
+		if (!edid_entry)
+			continue;
 		edid_entry->index = i;
 		edid_entry->sim_dev = sim_dev;
 		scnprintf(name, sizeof(name), "edid-%d", i);
@@ -1703,3 +1703,29 @@ int dp_sim_remove(struct platform_device *pdev)
 
 	return 0;
 }
+
+static const struct of_device_id dt_match[] = {
+	{ .compatible = "qcom,dp-mst-sim"},
+	{},
+};
+
+static struct platform_driver dp_sim_driver = {
+	.probe = dp_sim_probe,
+	.remove = dp_sim_remove,
+	.driver = {
+		.name = "dp_sim",
+		.of_match_table = dt_match,
+		.suppress_bind_attrs = true,
+	},
+};
+
+void __init dp_sim_register(void)
+{
+	platform_driver_register(&dp_sim_driver);
+}
+
+void __exit dp_sim_unregister(void)
+{
+	platform_driver_unregister(&dp_sim_driver);
+}
+

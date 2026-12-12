@@ -1,7 +1,8 @@
 /*
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  * Copyright (C) 2013 Red Hat
+
  * Author: Rob Clark <robdclark@gmail.com>
  *
  * This program is free software; you can redistribute it and/or modify it
@@ -66,6 +67,7 @@
 #define GET_MAJOR_REV(rev)		((rev) >> 28)
 #define GET_MINOR_REV(rev)		(((rev) >> 16) & 0xFFF)
 #define GET_STEP_REV(rev)		((rev) & 0xFFFF)
+#define DPUID(dev)                      ((dev)->primary->index)
 
 struct msm_kms;
 struct msm_gpu;
@@ -81,10 +83,11 @@ struct msm_gem_vma;
 
 #define NUM_DOMAINS    4    /* one for KMS, then one per gpu core (?) */
 #define MAX_CRTCS      16
-#define MAX_PLANES     20
+#define MAX_PLANES     32
 #define MAX_ENCODERS   16
 #define MAX_BRIDGES    16
 #define MAX_CONNECTORS 16
+#define MAX_HW_INSTANCES 2
 
 #define MSM_RGB 0x0
 #define MSM_YUV 0x1
@@ -94,6 +97,7 @@ struct msm_gem_vma;
 #define MSM_CHROMA_420 0x2
 
 #define TEARDOWN_DEADLOCK_RETRY_MAX 5
+#define MST_PROBE_WAIT_MS 50
 
 #define DISP_DEV_ERR(dev, fmt, ...) dev_err(dev, "[%s:%d] " fmt, __func__, __LINE__, ##__VA_ARGS__)
 
@@ -1050,6 +1054,8 @@ struct msm_drm_private {
 
 	struct msm_kms *kms;
 
+	bool irq_requested;
+
 	struct sde_power_handle phandle;
 
 	/* subordinate devices, if present: */
@@ -1103,6 +1109,7 @@ struct msm_drm_private {
 	uint32_t pending_planes;
 	wait_queue_head_t pending_crtcs_event;
 
+	uint32_t instance_id;
 	unsigned int num_planes;
 	struct drm_plane *planes[MAX_PLANES];
 
@@ -1173,6 +1180,9 @@ struct msm_drm_private {
 
 	struct mutex fence_error_client_lock;
 	struct list_head fence_error_client_list;
+
+	/* list of component registered for notification */
+	struct blocking_notifier_head component_notifier_list;
 };
 
 /* get struct msm_kms * from drm_device * */
@@ -1495,6 +1505,31 @@ static inline void __exit dsi_display_unregister(void)
 }
 #endif /* CONFIG_DRM_MSM_DSI */
 
+#if IS_ENABLED(CONFIG_DRM_SDE_SHD)
+void __init sde_shd_register(void);
+void __exit sde_shd_unregister(void);
+#else
+static inline void __init sde_shd_register(void)
+{
+}
+
+static inline void __exit sde_shd_unregister(void)
+{
+}
+#endif /* CONFIG_DRM_SDE_SHD */
+
+#if IS_ENABLED(CONFIG_DRM_SDE_SHP)
+void __init sde_shp_register(void);
+void __exit sde_shp_unregister(void);
+#else
+static inline void __init sde_shp_register(void)
+{
+}
+static inline void __exit sde_shp_unregister(void)
+{
+}
+#endif /* CONFIG_DRM_SDE_SHP */
+
 #if IS_ENABLED(CONFIG_HDCP_QSEECOM)
 void __init msm_hdcp_register(void);
 void __exit msm_hdcp_unregister(void);
@@ -1515,6 +1550,18 @@ static inline void __init dp_display_register(void)
 {
 }
 static inline void __exit dp_display_unregister(void)
+{
+}
+#endif /* CONFIG_DRM_MSM_DP */
+
+#if IS_ENABLED(CONFIG_DRM_MSM_DP)
+void __init dp_sim_register(void);
+void __exit dp_sim_unregister(void);
+#else
+static inline void __init dp_sim_register(void)
+{
+}
+static inline void __exit dp_sim_unregister(void)
 {
 }
 #endif /* CONFIG_DRM_MSM_DP */
@@ -1570,6 +1617,19 @@ static inline void sde_rotator_smmu_driver_unregister(void)
 {
 }
 #endif /* CONFIG_MSM_SDE_ROTATOR */
+
+#if IS_ENABLED(CONFIG_DRM_MSM_LEASE)
+void __init msm_lease_drm_register(void);
+void __exit msm_lease_drm_unregister(void);
+#else
+static inline void __init msm_lease_drm_register(void)
+{
+}
+
+static inline void __exit msm_lease_drm_unregister(void)
+{
+}
+#endif /* CONFIG_DRM_MSM_LEASE */
 
 struct clk *msm_clk_get(struct platform_device *pdev, const char *name);
 int msm_clk_bulk_get(struct device *dev, struct clk_bulk_data **bulk);
@@ -1628,5 +1688,39 @@ int msm_get_dsc_count(struct msm_drm_private *priv,
 		u32 hdisplay, u32 *num_dsc);
 
 int msm_get_src_bpc(int chroma_format, int bpc);
+
+/**
+ * enum msm_component_event - type of component events
+ * @MSM_COMP_OBJECT_CREATED - notify when all builtin objects are created
+ */
+enum msm_component_event {
+	MSM_COMP_OBJECT_CREATED = 0,
+};
+
+/**
+ * msm_drm_register_component - register a component notifier
+ * @dev: drm device
+ * @nb: notifier block to callback on events
+ *
+ * This function registers a notifier callback function
+ * to msm_drm_component_list, which would be called during module init.
+ */
+int msm_drm_register_component(struct drm_device *dev, struct notifier_block *nb);
+
+/**
+ * msm_drm_unregister_component - unregister a component notifier
+ * @dev: drm device
+ * @nb: notifier block to callback on events
+ *
+ * This function registers a notifier callback function
+ * to msm_drm_component_list, which would be called during module deinit.
+ */
+int msm_drm_unregister_component(struct drm_device *dev, struct notifier_block *nb);
+
+/**
+ * msm_drm_notify_components - notify components of msm_component_event
+ * @event: defined in msm_component_event
+ */
+int msm_drm_notify_components(struct drm_device *dev, enum msm_component_event event);
 
 #endif /* __MSM_DRV_H__ */

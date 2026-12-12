@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2015-2021 The Linux Foundation. All rights reserved.
  * Copyright (C) 2013 Red Hat
  * Author: Rob Clark <robdclark@gmail.com>
@@ -500,6 +500,7 @@ struct sde_crtc {
 	u32 back_light;
 	u32 back_light_max;
 	u32 back_light_pending;
+	int base_reset;
 };
 
 enum sde_crtc_dirty_flags {
@@ -513,13 +514,11 @@ enum sde_crtc_dirty_flags {
 
 /**
  * struct sde_line_insertion_param - sde line insertion parameters
- * @panel_line_insertion_enable: line insertion support status
  * @padding_height: panel height after line padding
  * @padding_active: active lines in panel stacking pattern
  * @padding_dummy: dummy lines in panel stacking pattern
  */
 struct sde_line_insertion_param {
-	bool panel_line_insertion_enable;
 	u32 padding_height;
 	u32 padding_active;
 	u32 padding_dummy;
@@ -531,6 +530,7 @@ struct sde_line_insertion_param {
  * @connectors    : Currently associated drm connectors
  * @num_connectors: Number of associated drm connectors
  * @rsc_client    : sde rsc client when mode is valid
+ * @topology_name : Current topology name
  * @is_ppsplit    : Whether current topology requires PPSplit special handling
  * @bw_control    : true if bw/clk controlled by core bw/clk properties
  * @bw_split_vote : true if bw controlled by llcc/dram bw properties
@@ -574,6 +574,8 @@ struct sde_crtc_state {
 	bool bw_control;
 	bool bw_split_vote;
 
+	enum sde_rm_topology_name topology_name;
+	u32 num_mixers;
 	bool is_ppsplit;
 	struct sde_rect crtc_roi;
 	struct sde_rect lm_bounds[MAX_MIXERS_PER_CRTC];
@@ -713,7 +715,8 @@ static inline int sde_crtc_request_frame_reset(struct drm_crtc *crtc,
 		sde_crtc_dump_fences(crtc);
 
 	if (sde_crtc->frame_trigger_mode == FRAME_DONE_WAIT_POSTED_START ||
-			!sde_encoder_is_dsi_display(encoder))
+			(!sde_encoder_is_dsi_display(encoder) &&
+			sde_encoder_get_intf_mode(encoder) != INTF_MODE_VIDEO))
 		sde_crtc_reset_hw(crtc, crtc->state, false);
 
 	return 0;
@@ -1188,14 +1191,6 @@ struct drm_encoder *sde_crtc_get_src_encoder_of_clone(struct drm_crtc *crtc);
  */
 void _sde_crtc_vm_release_notify(struct drm_crtc *crtc);
 
-/*
- * sde_crtc_is_line_insertion_supported - get lineinsertion
- * feature bit value from panel
- * @drm_crtc:    Pointer to drm crtc structure
- * @Return: line insertion support status
- */
-bool sde_crtc_is_line_insertion_supported(struct drm_crtc *crtc);
-
 /**
  * sde_crtc_calc_vpadding_param - calculate vpadding parameters
  * @state: Pointer to DRM crtc state object
@@ -1205,8 +1200,8 @@ bool sde_crtc_is_line_insertion_supported(struct drm_crtc *crtc);
  * @padding_start: Padding start offset
  * @padding_height: Padding height in total
  */
-void sde_crtc_calc_vpadding_param(struct drm_crtc_state *state, u32 crtc_y, u32 crtc_h,
-				  u32 *padding_y, u32 *padding_start, u32 *padding_height);
+int sde_crtc_calc_vpadding_param(struct drm_crtc_state *state, u32 crtc_y, u32 crtc_h,
+				 u32 *padding_y, u32 *padding_start, u32 *padding_height);
 
 /**
  * sde_crtc_backlight_notify - notify backlight
@@ -1215,5 +1210,23 @@ void sde_crtc_calc_vpadding_param(struct drm_crtc_state *state, u32 crtc_y, u32 
  * @bl_max: Max backlight value.
  */
 void sde_crtc_backlight_notify(struct drm_crtc *crtc, u32 bl_val, u32 bl_max);
+
+/**
+ * sde_crtc_state_set_topology_name - set current topology name
+ * @state: Pointer to crtc_state
+ */
+static inline void sde_crtc_state_set_topology_name(
+		struct drm_crtc_state *state,
+		enum sde_rm_topology_name topology_name)
+{
+	struct sde_crtc_state *cstate;
+
+	if (!state)
+		return;
+
+	cstate = to_sde_crtc_state(state);
+
+	cstate->topology_name = topology_name;
+}
 
 #endif /* _SDE_CRTC_H_ */

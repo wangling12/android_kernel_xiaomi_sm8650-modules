@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -986,6 +986,7 @@ static int dp_ctrl_link_maintenance(struct dp_ctrl *dp_ctrl)
 {
 	int ret = 0;
 	struct dp_ctrl_private *ctrl;
+	int retry = 100;
 
 	if (!dp_ctrl) {
 		DP_ERR("Invalid input data\n");
@@ -1003,12 +1004,14 @@ static int dp_ctrl_link_maintenance(struct dp_ctrl *dp_ctrl)
 		goto end;
 	}
 
-	if (atomic_read(&ctrl->aborted))
-		goto end;
+	do {
+		if (atomic_read(&ctrl->aborted))
+			goto end;
 
-	ctrl->aux->state |= DP_STATE_LINK_MAINTENANCE_STARTED;
-	ret = dp_ctrl_setup_main_link(ctrl);
-	ctrl->aux->state &= ~DP_STATE_LINK_MAINTENANCE_STARTED;
+		ctrl->aux->state |= DP_STATE_LINK_MAINTENANCE_STARTED;
+		ret = dp_ctrl_setup_main_link(ctrl);
+		ctrl->aux->state &= ~DP_STATE_LINK_MAINTENANCE_STARTED;
+	} while (ret && ctrl->parser->force_connect_mode && --retry);
 
 	if (ret) {
 		ctrl->aux->state |= DP_STATE_LINK_MAINTENANCE_FAILED;
@@ -1052,7 +1055,7 @@ static void dp_ctrl_process_phy_test_request(struct dp_ctrl *dp_ctrl)
 	 * link clocks and core clocks.
 	 */
 	ctrl->catalog->reset(ctrl->catalog);
-	ctrl->dp_ctrl.stream_pre_off(&ctrl->dp_ctrl, ctrl->panel);
+	ctrl->dp_ctrl.stream_pre_off(&ctrl->dp_ctrl, ctrl->panel, false);
 	ctrl->dp_ctrl.stream_off(&ctrl->dp_ctrl, ctrl->panel);
 	ctrl->dp_ctrl.off(&ctrl->dp_ctrl);
 
@@ -1277,6 +1280,10 @@ static int dp_ctrl_stream_on(struct dp_ctrl *dp_ctrl, struct dp_panel *panel)
 
 	ctrl = container_of(dp_ctrl, struct dp_ctrl_private, dp_ctrl);
 
+	/* Abort is requested, exit */
+	if (atomic_read(&ctrl->aborted))
+		return -EPERM;
+
 	if (!ctrl->power_on) {
 		DP_DEBUG("controller powered off\n");
 		return -EPERM;
@@ -1355,7 +1362,7 @@ static void dp_ctrl_mst_stream_pre_off(struct dp_ctrl *dp_ctrl,
 }
 
 static void dp_ctrl_stream_pre_off(struct dp_ctrl *dp_ctrl,
-		struct dp_panel *panel)
+		struct dp_panel *panel, bool skip_push_idle)
 {
 	struct dp_ctrl_private *ctrl;
 
@@ -1366,7 +1373,8 @@ static void dp_ctrl_stream_pre_off(struct dp_ctrl *dp_ctrl,
 
 	ctrl = container_of(dp_ctrl, struct dp_ctrl_private, dp_ctrl);
 
-	dp_ctrl_push_idle(ctrl, panel->stream_id);
+	if (!skip_push_idle)
+		dp_ctrl_push_idle(ctrl, panel->stream_id);
 
 	dp_ctrl_mst_stream_pre_off(dp_ctrl, panel);
 }
@@ -1391,7 +1399,7 @@ static void dp_ctrl_stream_off(struct dp_ctrl *dp_ctrl, struct dp_panel *panel)
 }
 
 static int dp_ctrl_on(struct dp_ctrl *dp_ctrl, bool mst_mode,
-		bool fec_mode, bool dsc_mode, bool shallow)
+		bool fec_mode, bool dsc_mode, int training_mode)
 {
 	int rc = 0;
 	struct dp_ctrl_private *ctrl;
@@ -1404,7 +1412,9 @@ static int dp_ctrl_on(struct dp_ctrl *dp_ctrl, bool mst_mode,
 
 	ctrl = container_of(dp_ctrl, struct dp_ctrl_private, dp_ctrl);
 
-	if (ctrl->power_on)
+	DP_DEBUG("DP power %d, mode %d\n", ctrl->power_on, training_mode);
+
+	if (ctrl->power_on && (training_mode != LINK_TRAINING_MODE_FORCE))
 		goto end;
 
 	if (atomic_read(&ctrl->aborted)) {
@@ -1437,7 +1447,7 @@ static int dp_ctrl_on(struct dp_ctrl *dp_ctrl, bool mst_mode,
 	ctrl->initial_lane_count = ctrl->link->link_params.lane_count;
 	ctrl->initial_bw_code = ctrl->link->link_params.bw_code;
 
-	rc = dp_ctrl_link_setup(ctrl, shallow);
+	rc = dp_ctrl_link_setup(ctrl, training_mode == LINK_TRAINING_MODE_SHALLOW);
 	if (!rc)
 		ctrl->power_on = true;
 end:

@@ -95,6 +95,28 @@ struct sde_encoder_kickoff_params {
 	enum frame_trigger_mode_type frame_trigger_mode;
 };
 
+struct sde_encoder_ops {
+	/**
+	 * phys_init - phys initialization function
+	 * @type: controller type
+	 * @controller_id: controller id
+	 * @phys_init_params: Pointer of structure sde_enc_phys_init_params
+	 * Returns: Pointer of sde_encoder_phys, NULL if failed
+	 */
+	void *(*phys_init)(enum sde_intf_type type, u32 controller_id, void *phys_init_params);
+};
+
+/**
+ * sde_encoder_init_with_ops - initialize virtual encoder object with init ops
+ * @dev:        Pointer to drm device structure
+ * @disp_info:  Pointer to display information structure
+ * @ops:        Pointer to encoder ops structure
+ * Returns:     Pointer to newly created drm encoder
+ */
+struct drm_encoder *sde_encoder_init_with_ops(struct drm_device *dev,
+					      struct msm_display_info *disp_info,
+					      const struct sde_encoder_ops *ops);
+
 /*
  * enum sde_enc_rc_states - states that the resource control maintains
  * @SDE_ENC_RC_STATE_OFF: Resource is in OFF state
@@ -207,6 +229,8 @@ enum sde_sim_qsync_event {
  * @cur_conn_roi:		current connector roi
  * @prv_conn_roi:		previous connector roi to optimize if unchanged
  * @crtc			pointer to drm_crtc
+ * @enabled			indicate if the encoder is enabled
+ * @bridge_enabled		indicate if the drm_bridge is enabled
  * @fal10_veto_override:	software override for micro idle fal10 veto
  * @recovery_events_enabled:	status of hw recovery feature enable by client
  * @elevated_ahb_vote:		increase AHB bus speed for the first frame
@@ -224,6 +248,8 @@ enum sde_sim_qsync_event {
  * @ctl_done_supported          boolean flag to indicate the availability of
  *                              ctl done irq support for the hardware
  * @dynamic_irqs_config         bitmask config to enable encoder dynamic irqs
+ * @dpu_ctl_op_sync:		Flag indicating displays attached are enabled in sync mode
+ * @ops:                        Encoder ops from init function
  */
 struct sde_encoder_virt {
 	struct drm_encoder base;
@@ -285,7 +311,8 @@ struct sde_encoder_virt {
 	struct sde_rect cur_conn_roi;
 	struct sde_rect prv_conn_roi;
 	struct drm_crtc *crtc;
-
+	bool enabled;
+	bool bridge_enabled;
 	bool fal10_veto_override;
 	bool recovery_events_enabled;
 	bool elevated_ahb_vote;
@@ -297,6 +324,9 @@ struct sde_encoder_virt {
 	bool ctl_done_supported;
 
 	unsigned long dynamic_irqs_config;
+
+	bool dpu_ctl_op_sync;
+	struct sde_encoder_ops ops;
 };
 
 #define to_sde_encoder_virt(x) container_of(x, struct sde_encoder_virt, base)
@@ -756,14 +786,6 @@ static inline bool sde_encoder_is_widebus_enabled(struct drm_encoder *drm_enc)
 	return sde_enc->mode_info.wide_bus_en;
 }
 
-/*
- * sde_encoder_is_line_insertion_supported - get line insertion
- * feature bit value from panel
- * @drm_enc:    Pointer to drm encoder structure
- * @Return: line insertion support status
- */
-bool sde_encoder_is_line_insertion_supported(struct drm_encoder *drm_enc);
-
 /**
  * sde_encoder_get_hw_ctl - gets hw ctl from the connector
  * @c_conn: sde connector
@@ -819,4 +841,27 @@ static inline int sde_encoder_register_misr_event(struct drm_encoder *drm_enc, b
 
 	return 0;
 }
+
+/**
+ * sde_encoder_is_enabled - checks if encoder is enabled
+ * @drm_enc:    Pointer to drm encoder structure
+ * @Return:     true for enabled, false for disabled
+ */
+bool sde_encoder_is_enabled(struct drm_encoder *enc);
+
+/**
+ * sde_encoder_is_bridge_enabled - checks if bridge is enabled successfully
+ * @enc:        Pointer to drm encoder structure
+ * @Return:     true for enabled, false for disabled
+ */
+bool sde_encoder_is_bridge_enabled(struct drm_encoder *enc);
+
+/**
+ * sde_encoder_set_bridge_enabled - change enable status of bridge
+ * @enc:        Pointer to drm encoder structure
+ * @enabled:    true for enabled, false for disabled
+ */
+void sde_encoder_set_bridge_enabled(struct drm_encoder *enc,
+		bool enabled);
+
 #endif /* __SDE_ENCODER_H__ */

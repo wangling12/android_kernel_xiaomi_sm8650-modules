@@ -1,4 +1,6 @@
-/* Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -32,6 +34,8 @@ int dp_sim_create_bridge(struct device *dev,
 
 int dp_sim_destroy_bridge(struct dp_aux_bridge *bridge);
 
+int dp_sim_get_sim_mode(struct dp_aux_bridge *bridge, u32 *sim_mode);
+
 int dp_sim_set_sim_mode(struct dp_aux_bridge *bridge, u32 sim_mode);
 
 int dp_sim_update_port_num(struct dp_aux_bridge *bridge, u32 port_num);
@@ -47,5 +51,7 @@ int dp_sim_write_dpcd_reg(struct dp_aux_bridge *bridge,
 
 int dp_sim_read_dpcd_reg(struct dp_aux_bridge *bridge,
 		u8 *dpcd, u32 size, u32 offset);
+
+bool dp_sim_is_skip_mst(struct dp_aux_bridge *bridge);
 
 #endif /* _DP_MST_SIM_H_ */

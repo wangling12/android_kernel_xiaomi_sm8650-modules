@@ -1177,6 +1177,10 @@ skip_reserve:
 			}
 		}
 
+		sde_crtc_state_set_topology_name(crtc_state,
+				sde_connector_get_property(conn_state,
+				CONNECTOR_PROP_TOPOLOGY_NAME));
+
 		ret = sde_connector_set_blob_data(conn_state->connector,
 				conn_state,
 				CONNECTOR_PROP_SDE_INFO);
@@ -1189,32 +1193,6 @@ skip_reserve:
 	}
 
 	return ret;
-}
-
-bool sde_encoder_is_line_insertion_supported(struct drm_encoder *drm_enc)
-{
-	struct sde_connector *sde_conn = NULL;
-	struct sde_kms *sde_kms = NULL;
-	struct drm_connector *conn = NULL;
-
-	if (!drm_enc) {
-		SDE_ERROR("invalid drm encoder\n");
-		return false;
-	}
-
-	sde_kms = sde_encoder_get_kms(drm_enc);
-	if (!sde_kms)
-		return false;
-
-	conn = sde_encoder_get_connector(sde_kms->dev, drm_enc);
-	if (!conn || !conn->state)
-		return false;
-
-	sde_conn = to_sde_connector(conn);
-	if (!sde_conn)
-		return false;
-
-	return sde_connector_is_line_insertion_supported(sde_conn);
 }
 
 static void _sde_encoder_get_qsync_fps_callback(struct drm_encoder *drm_enc,
@@ -3217,14 +3195,17 @@ static void sde_encoder_virt_mode_set(struct drm_encoder *drm_enc,
 	/* perform mode_set on phys_encs */
 	for (i = 0; i < sde_enc->num_phys_encs; i++) {
 		struct sde_encoder_phys *phys = sde_enc->phys_encs[i];
+		struct sde_connector *sde_conn = to_sde_connector(conn->state->connector);
 
 		if (phys) {
-			if (!sde_enc->hw_pp[i * num_pp_per_intf]) {
-				SDE_ERROR_ENC(sde_enc, "invalid phys %d pp_per_intf %d",
-						i, num_pp_per_intf);
-				return;
+			if (!sde_conn->shared) {
+				if (!sde_enc->hw_pp[i * num_pp_per_intf]) {
+					SDE_ERROR_ENC(sde_enc, "invalid phys %d pp_per_intf %d",
+						      i, num_pp_per_intf);
+					return;
+				}
+				phys->hw_pp = sde_enc->hw_pp[i * num_pp_per_intf];
 			}
-			phys->hw_pp = sde_enc->hw_pp[i * num_pp_per_intf];
 			phys->connector = conn;
 			if (phys->ops.mode_set)
 				phys->ops.mode_set(phys, mode, adj_mode,
@@ -3703,6 +3684,7 @@ static void sde_encoder_virt_enable(struct drm_encoder *drm_enc)
 
 	_sde_encoder_virt_enable_helper(drm_enc);
 	sde_encoder_control_te(sde_enc, true);
+	sde_enc->enabled = true;
 }
 
 void sde_encoder_virt_reset(struct drm_encoder *drm_enc)
@@ -3730,6 +3712,7 @@ void sde_encoder_virt_reset(struct drm_encoder *drm_enc)
 	sde_enc->crtc = NULL;
 	memset(&sde_enc->mode_info, 0, sizeof(sde_enc->mode_info));
 
+	sde_enc->enabled = false;
 	SDE_DEBUG_ENC(sde_enc, "encoder disabled\n");
 
 	sde_rm_release(&sde_kms->rm, drm_enc, false);
@@ -3980,7 +3963,8 @@ void sde_encoder_helper_phys_disable(struct sde_encoder_phys *phys_enc,
 		is_vid_mode = true;
 	is_regdma_blocking = (is_vid_mode ||
 			_sde_encoder_is_autorefresh_enabled(sde_enc));
-	ctl->ops.reg_dma_flush(ctl, is_regdma_blocking);
+	if (ctl->ops.reg_dma_flush)
+		ctl->ops.reg_dma_flush(ctl, is_regdma_blocking);
 	ctl->ops.get_pending_flush(ctl, &cfg);
 	SDE_EVT32(DRMID(phys_enc->parent), cfg.pending_flush_mask);
 	ctl->ops.trigger_flush(ctl);
@@ -3999,6 +3983,13 @@ void sde_encoder_helper_phys_reset(struct sde_encoder_phys *phys_enc)
 	SDE_EVT32(DRMID(phys_enc->parent), cfg.pending_flush_mask);
 	ctl->ops.trigger_flush(ctl);
 	ctl->ops.trigger_start(ctl);
+}
+
+bool sde_encoder_is_enabled(struct drm_encoder *enc)
+{
+	struct sde_encoder_virt *sde_enc = to_sde_encoder_virt(enc);
+
+	return sde_enc && sde_enc->enabled;
 }
 
 static enum sde_intf sde_encoder_get_intf(struct sde_mdss_cfg *catalog,
@@ -5651,7 +5642,7 @@ u32 sde_encoder_helper_get_kickoff_timeout_ms(struct drm_encoder *drm_enc)
 	if (!fps || fps >= DEFAULT_TIMEOUT_FPS_THRESHOLD)
 		return DEFAULT_KICKOFF_TIMEOUT_MS;
 	else
-		return (SEC_TO_MILLI_SEC / fps) * 2;
+		return SEC_TO_MILLI_SEC * 2 / fps + KICKOFF_TIMEOUT_MS_TOLERANCE;
 }
 
 void sde_encoder_reset_kickoff_timeout_ms(struct drm_encoder *drm_enc)
@@ -6329,6 +6320,20 @@ static int sde_encoder_setup_display(struct sde_encoder_virt *sde_enc,
 		SDE_DEBUG("h_tile_instance %d = %d, split_role %d\n",
 				i, controller_id, phys_params.split_role);
 
+		if (sde_enc->ops.phys_init) {
+			struct sde_encoder_phys *enc;
+
+			enc = sde_enc->ops.phys_init(intf_type, controller_id, &phys_params);
+
+			if (enc) {
+				sde_enc->phys_encs[sde_enc->num_phys_encs] = enc;
+				++sde_enc->num_phys_encs;
+			} else {
+				SDE_ERROR_ENC(sde_enc, "failed to add phys encs\n");
+			}
+			continue;
+		}
+
 		if (intf_type == INTF_WB) {
 			phys_params.intf_idx = INTF_MAX;
 			phys_params.wb_idx = sde_encoder_get_wb(
@@ -6403,6 +6408,13 @@ static const struct drm_encoder_funcs sde_encoder_funcs = {
 
 struct drm_encoder *sde_encoder_init(struct drm_device *dev, struct msm_display_info *disp_info)
 {
+	return sde_encoder_init_with_ops(dev, disp_info, NULL);
+}
+
+struct drm_encoder *sde_encoder_init_with_ops(struct drm_device *dev,
+					      struct msm_display_info *disp_info,
+					      const struct sde_encoder_ops *ops)
+{
 	struct msm_drm_private *priv = dev->dev_private;
 	struct sde_kms *sde_kms = to_sde_kms(priv->kms);
 	struct drm_encoder *drm_enc = NULL;
@@ -6411,12 +6423,16 @@ struct drm_encoder *sde_encoder_init(struct drm_device *dev, struct msm_display_
 	char name[SDE_NAME_SIZE];
 	int ret = 0, i, intf_index = INTF_MAX;
 	struct sde_encoder_phys *phys = NULL;
+	enum sde_rsc_client_type client_type;
 
 	sde_enc = kzalloc(sizeof(*sde_enc), GFP_KERNEL);
 	if (!sde_enc) {
 		ret = -ENOMEM;
 		goto fail;
 	}
+
+	if (ops)
+		sde_enc->ops = *ops;
 
 	mutex_init(&sde_enc->enc_lock);
 	ret = sde_encoder_setup_display(sde_enc, sde_kms, disp_info,
@@ -6440,15 +6456,19 @@ struct drm_encoder *sde_encoder_init(struct drm_device *dev, struct msm_display_
 		if (phys->ops.is_master && phys->ops.is_master(phys))
 			intf_index = phys->intf_idx - INTF_0;
 	}
-	snprintf(name, SDE_NAME_SIZE, "rsc_enc%u", drm_enc->base.id);
-	sde_enc->rsc_client = sde_rsc_client_create(SDE_RSC_INDEX, name,
-		(disp_info->display_type == SDE_CONNECTOR_PRIMARY) ?
-		SDE_RSC_PRIMARY_DISP_CLIENT :
-		SDE_RSC_EXTERNAL_DISP_CLIENT, intf_index + 1);
-	if (IS_ERR_OR_NULL(sde_enc->rsc_client)) {
-		SDE_DEBUG("sde rsc client create failed :%ld\n",
-						PTR_ERR(sde_enc->rsc_client));
-		sde_enc->rsc_client = NULL;
+
+	if (!sde_enc->ops.phys_init) {
+		client_type = (disp_info->display_type == SDE_CONNECTOR_PRIMARY) ?
+				SDE_RSC_PRIMARY_DISP_CLIENT : SDE_RSC_EXTERNAL_DISP_CLIENT;
+		snprintf(name, SDE_NAME_SIZE, "rsc_enc%u", drm_enc->base.id);
+
+		sde_enc->rsc_client = sde_rsc_client_create(DPUID(dev), name, client_type,
+							    intf_index + 1);
+		if (IS_ERR_OR_NULL(sde_enc->rsc_client)) {
+			SDE_DEBUG("sde rsc client create failed :%ld\n",
+				  PTR_ERR(sde_enc->rsc_client));
+			sde_enc->rsc_client = NULL;
+		}
 	}
 
 	if (disp_info->capabilities & MSM_DISPLAY_CAP_CMD_MODE &&
@@ -7081,5 +7101,35 @@ void sde_encoder_misr_sign_event_notify(struct drm_encoder *drm_enc)
 		event.length = sizeof(c_conn->previous_misr_sign);
 		msm_mode_object_event_notify(&connector->base, connector->dev, &event,
 						(u8 *)&c_conn->previous_misr_sign);
+	}
+}
+
+bool sde_encoder_is_bridge_enabled(struct drm_encoder *enc)
+{
+	struct sde_encoder_virt *sde_enc;
+
+	if (!enc) {
+		SDE_ERROR("invalid drm enc\n");
+		return false;
+	}
+
+	sde_enc = to_sde_encoder_virt(enc);
+	return sde_enc->bridge_enabled;
+}
+
+void sde_encoder_set_bridge_enabled(struct drm_encoder *enc,
+		bool enabled)
+{
+	struct sde_encoder_virt *sde_enc;
+
+	if (!enc) {
+		SDE_ERROR("invalid drm enc\n");
+		return;
+	}
+
+	sde_enc = to_sde_encoder_virt(enc);
+	if (sde_enc->bridge_enabled != enabled) {
+		sde_enc->bridge_enabled = enabled;
+		SDE_INFO("Set enc%d %s\n", DRMID(enc), enabled ? "ENABLED" : "DISABLED");
 	}
 }

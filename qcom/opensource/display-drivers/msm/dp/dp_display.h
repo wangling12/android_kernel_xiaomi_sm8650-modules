@@ -54,6 +54,7 @@ struct dp_display {
 	u32 max_dsc_count;
 	void *dp_ipc_log;
 	void *dp_aux_ipc_log;
+	bool force_connect_mode;
 
 	int (*enable)(struct dp_display *dp_display, void *panel);
 	int (*post_enable)(struct dp_display *dp_display, void *panel);
@@ -79,6 +80,7 @@ struct dp_display {
 	int (*set_colorspace)(struct dp_display *dp_display, void *panel,
 				u32 colorspace);
 	int (*post_init)(struct dp_display *dp_display);
+	int (*after_init)(struct dp_display *dp_display);
 	int (*mst_install)(struct dp_display *dp_display,
 			struct dp_mst_drm_install_info *mst_install_info);
 	int (*mst_uninstall)(struct dp_display *dp_display);
@@ -124,6 +126,8 @@ int dp_display_get_num_of_displays(void);
 int dp_display_get_displays(void **displays, int count);
 int dp_display_get_num_of_streams(void);
 int dp_display_mmrm_callback(struct mmrm_client_notifier_data *notifier_data);
+int dp_display_force_connect_init(void *dp_display);
+void dp_display_flush_mst_probe(void *dp_display);
 #else
 static inline int dp_display_get_num_of_displays(void)
 {
@@ -145,6 +149,13 @@ static inline int dp_connector_update_pps(struct drm_connector *connector,
 static inline int dp_display_mmrm_callback(struct mmrm_client_notifier_data *notifier_data)
 {
 	return 0;
+}
+static inline int dp_display_force_connect_init(void *dp_display)
+{
+	return 0;
+}
+static inline void dp_display_flush_mst_probe(void *dp_display)
+{
 }
 #endif /* CONFIG_DRM_MSM_DP */
 #endif /* _DP_DISPLAY_H_ */

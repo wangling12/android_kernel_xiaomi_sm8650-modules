@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2022, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
  */
 
@@ -98,10 +98,14 @@ static irqreturn_t dp_tlmm_isr(int unused, void *data)
 	 */
 	usleep_range(99000, 100000);
 
+	if (READ_ONCE(lphw_hpd->base.skip_isr)) {
+		DP_INFO("DP ignored TLMM ISR during suspend\n");
+		return IRQ_HANDLED;
+	}
+
 	hpd = gpio_get_value_cansleep(lphw_hpd->gpio_cfg.gpio);
 
-	DP_DEBUG("lphw_hpd state = %d, new hpd state = %d\n",
-			lphw_hpd->hpd, hpd);
+	DP_INFO("DP lphw_hpd state = %d, new hpd state = %d\n", lphw_hpd->hpd, hpd);
 	if (!lphw_hpd->hpd && hpd) {
 		lphw_hpd->hpd = true;
 		queue_work(lphw_hpd->connect_wq, &lphw_hpd->connect);
@@ -114,6 +118,7 @@ static void dp_lphw_hpd_host_init(struct dp_hpd *dp_hpd,
 		struct dp_catalog_hpd *catalog)
 {
 	struct dp_lphw_hpd_private *lphw_hpd;
+	bool hpd;
 
 	if (!dp_hpd) {
 		DP_ERR("invalid input\n");
@@ -122,6 +127,25 @@ static void dp_lphw_hpd_host_init(struct dp_hpd *dp_hpd,
 
 	lphw_hpd = container_of(dp_hpd, struct dp_lphw_hpd_private, base);
 
+	hpd = gpio_get_value_cansleep(lphw_hpd->gpio_cfg.gpio);
+	DP_INFO("DP lphw_hpd state = %d, new hpd state = %d\n",lphw_hpd->hpd, hpd);
+	if (lphw_hpd->hpd != hpd)
+		DP_INFO("DP HPD has changed, lphw_hpd state = %d, GPIO hpd state = %d\n",
+				lphw_hpd->hpd, hpd);
+
+	/*
+	 * When we init the HPD hardware, the hardware state machine starts from
+	 * disconnected status.
+	 * Update the software cache HPD status to previous status, that will be
+	 * reset to low when going to suspend mode, since the sink device will
+	 * be powered down during suspension time.
+	 * The change of the sw HPD status to the new hardware status will be
+	 * identified as hotplug event, otherwise redundent interrupt shall be
+	 * ignored.
+	 */
+	DP_INFO("DP Init HPD state machine, sw status starts from %d\n",
+			lphw_hpd->base.hpd_high);
+	lphw_hpd->hpd = lphw_hpd->base.hpd_high;
 	lphw_hpd->catalog->config_hpd(lphw_hpd->catalog, true);
 
 	/*
@@ -153,7 +177,7 @@ static void dp_lphw_hpd_host_deinit(struct dp_hpd *dp_hpd,
 static void dp_lphw_hpd_isr(struct dp_hpd *dp_hpd)
 {
 	struct dp_lphw_hpd_private *lphw_hpd;
-	u32 isr = 0;
+	u32 isr = 0, status = 0;
 	int rc = 0;
 
 	if (!dp_hpd) {
@@ -165,9 +189,73 @@ static void dp_lphw_hpd_isr(struct dp_hpd *dp_hpd)
 
 	isr = lphw_hpd->catalog->get_interrupt(lphw_hpd->catalog);
 
-	if (isr & DP_HPD_UNPLUG_INT_STATUS) { /* disconnect interrupt */
+	/* Skip check if no interrupt */
+	if (!(isr & DP_HPD_INT_STATUS_MASK))
+		return;
 
-		DP_DEBUG("disconnect interrupt, hpd isr state: 0x%x\n", isr);
+	if (READ_ONCE(lphw_hpd->base.skip_isr)) {
+		DP_INFO("DP ignored isr during dp suspend, hpd isr state: 0x%x\n", isr);
+		return;
+	}
+	status = (isr >> 29) & 0x7;
+
+	/* Check for uncommon cases */
+	switch (status) {
+	case DP_HPD_STATUS_DISCONNECTED:
+		if (!(isr & DP_HPD_UNPLUG_INT_STATUS))
+			DP_INFO("disconnect but no interrupt, hpd isr state: 0x%x\n", isr);
+		if (isr & (DP_HPD_PLUG_INT_STATUS | DP_HPD_REPLUG_INT_STATUS))
+			DP_INFO("missed connect interrupt, hpd isr state: 0x%x\n", isr);
+		if (isr & DP_IRQ_HPD_INT_STATUS)
+			DP_INFO("missed hpd_irq interrupt, hpd isr state: 0x%x\n", isr);
+		break;
+	case DP_HPD_STATUS_CONNECT_PENDING:
+		DP_INFO("connect pending, hpd isr state: 0x%x\n", isr);
+		break;
+	case DP_HPD_STATUS_CONNECTED:
+		if (!(isr & (DP_HPD_PLUG_INT_STATUS | DP_HPD_REPLUG_INT_STATUS
+			| DP_IRQ_HPD_INT_STATUS)) && !lphw_hpd->hpd)
+			DP_INFO("connect but no interrupt, hpd isr state: 0x%x\n", isr);
+		if (isr & DP_HPD_UNPLUG_INT_STATUS) {
+			if (lphw_hpd->base.hpd_high) {
+				DP_INFO("missed disconnect interrupt, hpd isr state: 0x%x\n", isr);
+				lphw_hpd->hpd = false;
+				lphw_hpd->base.hpd_high = false;
+				lphw_hpd->base.alt_mode_cfg_done = false;
+				lphw_hpd->base.hpd_irq = false;
+
+				rc = queue_work(lphw_hpd->connect_wq,
+						&lphw_hpd->disconnect);
+				if (!rc)
+					DP_DEBUG("disconnect not queued\n");
+			} else {
+				DP_INFO("missed multiple interrupts, hpd isr state: 0x%x\n", isr);
+			}
+		}
+		break;
+	case DP_HPD_STATUS_HPD_IO_GLITCH_COUNT:
+		DP_INFO("hpd io glitch counting, hpd isr state: 0x%x\n", isr);
+		break;
+	case DP_HPD_STATUS_IRQ_HPD_PULSE_COUNT:
+		DP_INFO("hpd irq counting, hpd isr state: 0x%x\n", isr);
+		break;
+	case DP_HPD_STATUS_HPD_REPLUG_COUNT:
+		DP_INFO("hpd replug counting, hpd isr state: 0x%x\n", isr);
+		break;
+	default:
+		break;
+	}
+
+	/*
+	 * Process based on most updated HPD status, instead of interrupt bits.
+	 * Note: for CONNECTED+UNPLUG case, switch above has already queued
+	 * disconnect and cleared hpd_high; the connect branch below will then
+	 * see !hpd_high and queue connect, completing the missed-disconnect
+	 * recovery in one ISR invocation.
+	 */
+	if (status == DP_HPD_STATUS_DISCONNECTED) { /* disconnect status */
+
+		DP_INFO("disconnect interrupt, hpd isr state: 0x%x\n", isr);
 
 		if (lphw_hpd->base.hpd_high) {
 			lphw_hpd->hpd = false;
@@ -180,16 +268,35 @@ static void dp_lphw_hpd_isr(struct dp_hpd *dp_hpd)
 			if (!rc)
 				DP_DEBUG("disconnect not queued\n");
 		} else {
-			DP_ERR("already disconnected\n");
+			DP_INFO("already disconnected\n");
 		}
 
-	} else if (isr & DP_IRQ_HPD_INT_STATUS) { /* attention interrupt */
+	} else if ((status == DP_HPD_STATUS_CONNECTED) &&
+			!(isr & DP_IRQ_HPD_INT_STATUS)) { /* connected status: PLUG or REPLUG */
+		if (!lphw_hpd->base.hpd_high) {
+			DP_INFO("connect interrupt, hpd isr state: 0x%x\n", isr);
+			lphw_hpd->hpd = true;
+			rc = queue_work(lphw_hpd->connect_wq,
+					&lphw_hpd->connect);
+			if (!rc)
+				DP_DEBUG("connect not queued\n");
+		} else {
+			DP_INFO("redundant connect interrupt, hpd isr state: 0x%x\n", isr);
+		}
 
-		DP_DEBUG("hpd_irq interrupt, hpd isr state: 0x%x\n", isr);
+	} else if ((status == DP_HPD_STATUS_CONNECTED) &&
+			(isr & DP_IRQ_HPD_INT_STATUS)) { /* attention interrupt */
+
+		DP_INFO("hpd_irq interrupt, hpd isr state: 0x%x\n", isr);
 
 		rc = queue_work(lphw_hpd->connect_wq, &lphw_hpd->attention);
 		if (!rc)
 			DP_DEBUG("attention not queued\n");
+
+	} else { /* intermediate status */
+
+		DP_INFO("ignored, hpd isr state: 0x%x\n", isr);
+
 	}
 }
 
@@ -253,6 +360,7 @@ int dp_lphw_hpd_register(struct dp_hpd *dp_hpd)
 
 	lphw_hpd->hpd = gpio_get_value_cansleep(lphw_hpd->gpio_cfg.gpio);
 
+	DP_INFO("DP GPIO initial hpd = %d\n", lphw_hpd->hpd);
 	rc = devm_request_threaded_irq(lphw_hpd->dev, lphw_hpd->irq, NULL,
 		dp_tlmm_isr,
 		IRQF_TRIGGER_RISING | IRQF_ONESHOT,
@@ -261,12 +369,27 @@ int dp_lphw_hpd_register(struct dp_hpd *dp_hpd)
 		DP_ERR("Failed to request INTP threaded IRQ: %d\n", rc);
 		return rc;
 	}
-	enable_irq_wake(lphw_hpd->irq);
 
 	if (lphw_hpd->hpd)
 		queue_work(lphw_hpd->connect_wq, &lphw_hpd->connect);
 
 	return rc;
+}
+
+static void dp_lphw_hpd_unregister(struct dp_hpd *dp_hpd)
+{
+	struct dp_lphw_hpd_private *lphw_hpd;
+
+	if (!dp_hpd) {
+		DP_ERR("invalid input\n");
+		return;
+	}
+
+	lphw_hpd = container_of(dp_hpd, struct dp_lphw_hpd_private, base);
+
+	disable_irq(lphw_hpd->irq);
+	DP_INFO("DP disable lphw_hpd irq.\n");
+	devm_free_irq(lphw_hpd->dev, lphw_hpd->irq, lphw_hpd);
 }
 
 static void dp_lphw_hpd_deinit(struct dp_lphw_hpd_private *lphw_hpd)
@@ -287,6 +410,24 @@ static void dp_lphw_hpd_deinit(struct dp_lphw_hpd_private *lphw_hpd)
 			break;
 		}
 	}
+}
+
+static void dp_lphw_hpd_get_gpio_hpd(struct dp_hpd *dp_hpd)
+{
+	struct dp_lphw_hpd_private *lphw_hpd;
+	int hpd;
+
+	if (!dp_hpd) {
+		DP_ERR("invalid input\n");
+		return;
+	}
+
+	lphw_hpd = container_of(dp_hpd, struct dp_lphw_hpd_private, base);
+
+	hpd = gpio_get_value_cansleep(lphw_hpd->gpio_cfg.gpio);
+	lphw_hpd->base.hpd_high = hpd;
+	lphw_hpd->hpd = hpd;
+	DP_INFO("DP get gpio hpd %d.\n", lphw_hpd->base.hpd_high);
 }
 
 static void dp_lphw_hpd_init(struct dp_lphw_hpd_private *lphw_hpd)
@@ -398,6 +539,8 @@ struct dp_hpd *dp_lphw_hpd_get(struct device *dev, struct dp_parser *parser,
 	lphw_hpd->base.simulate_connect = dp_lphw_hpd_simulate_connect;
 	lphw_hpd->base.simulate_attention = dp_lphw_hpd_simulate_attention;
 	lphw_hpd->base.register_hpd = dp_lphw_hpd_register;
+	lphw_hpd->base.unregister_hpd = dp_lphw_hpd_unregister;
+	lphw_hpd->base.get_gpio_hpd = dp_lphw_hpd_get_gpio_hpd;
 
 	dp_lphw_hpd_init(lphw_hpd);
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2023, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -284,50 +284,72 @@ static void dp_aux_cmd_fifo_rx(struct dp_aux_private *aux,
 static void dp_aux_native_handler(struct dp_aux_private *aux)
 {
 	u32 isr = aux->catalog->isr;
+	bool aux_comp = false;
 
-	if (isr & DP_INTR_AUX_I2C_DONE)
+	if (isr & DP_INTR_AUX_I2C_DONE) {
 		aux->aux_error_num = DP_AUX_ERR_NONE;
-	else if (isr & DP_INTR_WRONG_ADDR)
+		aux_comp = true;
+	} else if (isr & DP_INTR_WRONG_ADDR) {
 		aux->aux_error_num = DP_AUX_ERR_ADDR;
-	else if (isr & DP_INTR_TIMEOUT)
+		aux_comp = true;
+	} else if (isr & DP_INTR_TIMEOUT) {
 		aux->aux_error_num = DP_AUX_ERR_TOUT;
-	if (isr & DP_INTR_NACK_DEFER)
+		aux_comp = true;
+	}
+	if (isr & DP_INTR_NACK_DEFER) {
 		aux->aux_error_num = DP_AUX_ERR_NACK;
+		aux_comp = true;
+	}
 	if (isr & DP_INTR_AUX_ERROR) {
 		aux->aux_error_num = DP_AUX_ERR_PHY;
 		aux->catalog->clear_hw_interrupts(aux->catalog);
+		aux_comp = true;
 	}
 
-	complete(&aux->comp);
+	if (aux_comp)
+		complete(&aux->comp);
 }
 
 static void dp_aux_i2c_handler(struct dp_aux_private *aux)
 {
 	u32 isr = aux->catalog->isr;
+	bool aux_comp = false;
 
 	if (isr & DP_INTR_AUX_I2C_DONE) {
 		if (isr & (DP_INTR_I2C_NACK | DP_INTR_I2C_DEFER))
 			aux->aux_error_num = DP_AUX_ERR_NACK;
 		else
 			aux->aux_error_num = DP_AUX_ERR_NONE;
+		aux_comp = true;
 	} else {
-		if (isr & DP_INTR_WRONG_ADDR)
+		if (isr & DP_INTR_WRONG_ADDR) {
 			aux->aux_error_num = DP_AUX_ERR_ADDR;
-		else if (isr & DP_INTR_TIMEOUT)
+			aux_comp = true;
+		} else if (isr & DP_INTR_TIMEOUT) {
 			aux->aux_error_num = DP_AUX_ERR_TOUT;
-		if (isr & DP_INTR_NACK_DEFER)
+			aux_comp = true;
+		}
+		if (isr & DP_INTR_NACK_DEFER) {
 			aux->aux_error_num = DP_AUX_ERR_NACK_DEFER;
-		if (isr & DP_INTR_I2C_NACK)
+			aux_comp = true;
+		}
+		if (isr & DP_INTR_I2C_NACK) {
 			aux->aux_error_num = DP_AUX_ERR_NACK;
-		if (isr & DP_INTR_I2C_DEFER)
+			aux_comp = true;
+		}
+		if (isr & DP_INTR_I2C_DEFER) {
 			aux->aux_error_num = DP_AUX_ERR_DEFER;
+			aux_comp = true;
+		}
 		if (isr & DP_INTR_AUX_ERROR) {
 			aux->aux_error_num = DP_AUX_ERR_PHY;
 			aux->catalog->clear_hw_interrupts(aux->catalog);
+			aux_comp = true;
 		}
 	}
 
-	complete(&aux->comp);
+	if (aux_comp)
+		complete(&aux->comp);
 }
 
 static void dp_aux_isr(struct dp_aux *dp_aux)
@@ -885,8 +907,11 @@ struct dp_aux *dp_aux_get(struct device *dev, struct dp_catalog_aux *catalog,
 	struct dp_aux_private *aux;
 	struct dp_aux *dp_aux = NULL;
 
-	if (!catalog || !parser) {
-		DP_AUX_ERR(dp_aux, "invalid input\n");
+	if (!catalog || !parser ||
+			(!parser->no_aux_switch &&
+			!aux_switch &&
+			!parser->gpio_aux_switch)) {
+		DP_ERR("invalid input\n");
 		rc = -ENODEV;
 		goto error;
 	}

@@ -70,6 +70,7 @@ LINUX_INC +=	-I$(DISPLAY_ROOT) \
 	-I$(KERNEL_ROOT)/kernel/irq \
 	-I$(KERNEL_SRC)/kernel/irq \
 	-I$(DISPLAY_ROOT)/include/linux \
+	-I$(DISPLAY_ROOT)/msm-lease \
 	-I$(DISPLAY_ROOT)/rotator \
 	-I$(DISPLAY_ROOT)/msm \
 	-I$(DISPLAY_ROOT)/msm/dp \
@@ -292,5 +293,12 @@ msm_drm-$(CONFIG_DRM_MSM) += mi_disp/mi_disp_core.o \
 			     mi_disp/mi_sde_encoder.o \
 			     mi_disp/mi_sde_connector.o
 
+msm_drm-$(CONFIG_DRM_MSM_LEASE) += ../msm-lease/msm_lease_drv.o
 
+msm_drm-$(CONFIG_DRM_SDE_SHD) += shd_drm.o \
+				 shd_hw.o \
+				 phys_shd_vid.o
+
+msm_drm-$(CONFIG_DRM_SDE_SHP) += shp_drm.o
+CDEFINES += -DBUILD_TIMESTAMP=\"$(shell date -u +'%Y-%m-%dT%H:%M:%SZ')\"
 
