@@ -1767,6 +1767,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		ret = ext_module->funcs->irq_event(core_data, ext_module);
 		if (ret == EVT_CANCEL_IRQEVT) {
 			mutex_unlock(&goodix_modules.mutex);
+			pm_relax(core_data->bus->dev);
 			return IRQ_HANDLED;
 		}
 	}
@@ -1774,6 +1775,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	if ((core_data->work_status == 1) &&
 	    (goodix_gesture_ist(core_data) == 1)) {
 		mutex_unlock(&goodix_modules.mutex);
+		pm_relax(core_data->bus->dev);
 		return IRQ_HANDLED;
 	}
 
