@@ -1105,35 +1105,112 @@ static ssize_t goodix_ts_double_tap_store(struct device *dev,
 	return count;
 }
 
-/* report_rate show */
+/*
+ * Take after core_mutex in process context. The threaded reset request
+ * takes only this lock. Never hold it while draining IRQs or ESD work.
+ * A negative rate retains the last acknowledged setting for legacy reads
+ * and retry, but the controller state is no longer confirmed.
+ */
+static DEFINE_MUTEX(report_rate_mutex);
+
+static int goodix_get_report_rate(struct goodix_ts_core *cd)
+{
+	int rate;
+
+	mutex_lock(&cd->core_mutex);
+	mutex_lock(&report_rate_mutex);
+	rate = cd->report_rate;
+	mutex_unlock(&report_rate_mutex);
+	mutex_unlock(&cd->core_mutex);
+	return rate;
+}
+
 static ssize_t goodix_report_rate_show(struct device *dev,
 				       struct device_attribute *attr, char *buf)
 {
-	int r = 0;
+	int rate = goodix_get_report_rate(dev_get_drvdata(dev));
 
-	r = snprintf(buf, PAGE_SIZE, "touch report rate::%s\n",
-		     goodix_core_data->report_rate == 240 ? "240HZ" : "480HZ");
-
-	return r;
+	return sysfs_emit(buf, "touch report rate::%dHZ\n", abs(rate));
 }
 
-/* report_rate_store */
+static ssize_t goodix_high_touch_polling_show(struct device *dev,
+					      struct device_attribute *attr, char *buf)
+{
+	int rate = goodix_get_report_rate(dev_get_drvdata(dev));
+
+	if (rate <= 0)
+		return -EIO;
+	return sysfs_emit(buf, "%d\n", rate == 480);
+}
+
+/* Caller holds report_rate_mutex through the command and its ACK. */
+static int goodix_set_report_rate(struct goodix_ts_core *cd, bool high)
+{
+	int ret;
+
+	if (cd->init_stage != CORE_INIT_STAGE2 || !cd->power_on ||
+	    atomic_read(&cd->suspended) || cd->tp_pm_suspend)
+		return -EBUSY;
+
+	ret = cd->hw_ops->switch_report_rate(cd, high);
+	if (ret)
+		cd->report_rate = -abs(cd->report_rate);
+	else
+		cd->report_rate = high ? 480 : 240;
+	return ret;
+}
+
+static int goodix_restore_report_rate(struct goodix_ts_core *cd, int ret)
+{
+	/* Leave the default alone unless a previous command was uncertain. */
+	if (!ret && !cd->power_on)
+		ret = -EIO;
+	if (!ret && cd->report_rate != 240)
+		ret = goodix_set_report_rate(cd, abs(cd->report_rate) == 480);
+	if (ret) {
+		cd->report_rate = -abs(cd->report_rate);
+		ts_err("failed to restore report rate: %d", ret);
+	}
+	return ret;
+}
+
+static int goodix_write_report_rate(struct goodix_ts_core *cd, bool high)
+{
+	int ret;
+
+	mutex_lock(&cd->core_mutex);
+	mutex_lock(&report_rate_mutex);
+	ret = goodix_set_report_rate(cd, high);
+	mutex_unlock(&report_rate_mutex);
+	mutex_unlock(&cd->core_mutex);
+	return ret;
+}
+
 static ssize_t goodix_report_rate_store(struct device *dev,
 					struct device_attribute *attr,
 					const char *buf, size_t count)
 {
-	struct goodix_ts_core *core_data = dev_get_drvdata(dev);
-
-	if (!buf || count <= 0)
+	if (!buf || !count)
 		return -EINVAL;
 
-	if (buf[0] != '0') {
-		goodix_core_data->report_rate = 480;
-		core_data->hw_ops->switch_report_rate(core_data, true);
-	} else {
-		goodix_core_data->report_rate = 240;
-		core_data->hw_ops->switch_report_rate(core_data, false);
-	}
+	/* Legacy writes consume any nonempty input, even on command failure. */
+	goodix_write_report_rate(dev_get_drvdata(dev), buf[0] != '0');
+	return count;
+}
+
+static ssize_t goodix_high_touch_polling_store(struct device *dev,
+					       struct device_attribute *attr,
+					       const char *buf, size_t count)
+{
+	int ret;
+
+	if (!buf || (count != 1 && (count != 2 || buf[1] != '\n')) ||
+	    (buf[0] != '0' && buf[0] != '1'))
+		return -EINVAL;
+
+	ret = goodix_write_report_rate(dev_get_drvdata(dev), buf[0] == '1');
+	if (ret)
+		return ret;
 	return count;
 }
 
@@ -1177,6 +1254,8 @@ static DEVICE_ATTR(double_tap_enable, 0664, goodix_ts_double_tap_show,
 		   goodix_ts_double_tap_store);
 static DEVICE_ATTR(switch_report_rate, 0664, goodix_report_rate_show,
 		   goodix_report_rate_store);
+static DEVICE_ATTR(high_touch_polling, 0660, goodix_high_touch_polling_show,
+		   goodix_high_touch_polling_store);
 static DEVICE_ATTR(scan_freq_index, 0220, NULL,
 		   goodix_ts_scan_freq_index_store);
 
@@ -1192,6 +1271,7 @@ static struct attribute *sysfs_attrs[] = {
 	&dev_attr_debug_log.attr,
 	&dev_attr_double_tap_enable.attr,
 	&dev_attr_switch_report_rate.attr,
+	&dev_attr_high_touch_polling.attr,
 	&dev_attr_scan_freq_index.attr,
 	NULL,
 };
@@ -1703,13 +1783,17 @@ static int goodix_ts_request_handle(struct goodix_ts_core *cd,
 	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 	int ret = -1;
 
-	if (ts_event->request_code == REQUEST_TYPE_CONFIG)
+	if (ts_event->request_code == REQUEST_TYPE_CONFIG) {
 		ret = goodix_send_ic_config(cd, CONFIG_TYPE_NORMAL);
-	else if (ts_event->request_code == REQUEST_TYPE_RESET)
+	} else if (ts_event->request_code == REQUEST_TYPE_RESET) {
+		mutex_lock(&report_rate_mutex);
 		ret = hw_ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);
-	else
+		ret = goodix_restore_report_rate(cd, ret);
+		mutex_unlock(&report_rate_mutex);
+	} else {
 		ts_info("can not handle request type 0x%x",
 			ts_event->request_code);
+	}
 	if (ret)
 		ts_err("failed handle request 0x%x", ts_event->request_code);
 	else
@@ -2199,12 +2283,20 @@ static void goodix_ts_esd_work(struct work_struct *work)
 	if (!hw_ops->esd_check)
 		return;
 
+	/* Suspend cancels this work synchronously under core_mutex. */
+	if (!mutex_trylock(&cd->core_mutex))
+		goto exit;
+	mutex_lock(&report_rate_mutex);
 	ret = hw_ops->esd_check(cd);
 	if (ret) {
 		ts_err("esd check failed");
-		goodix_ts_power_off(cd);
-		goodix_ts_power_on(cd);
+		ret = goodix_ts_power_off(cd);
+		if (goodix_ts_power_on(cd))
+			ret = -EIO;
+		goodix_restore_report_rate(cd, ret);
 	}
+	mutex_unlock(&report_rate_mutex);
+	mutex_unlock(&cd->core_mutex);
 
 exit:
 	ts_esd->irq_status = false;
@@ -2360,6 +2452,8 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 	goodix_ts_blocking_notify(NOTIFY_SUSPEND, NULL);
 
 	hw_ops->irq_enable(core_data, false);
+	/* Drain in-flight resets after disable_irq_nosync, before sleep. */
+	synchronize_irq(core_data->irq);
 	/* inform external module */
 	mutex_lock(&goodix_modules.mutex);
 	if (!list_empty(&goodix_modules.head)) {
@@ -2449,7 +2543,7 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 {
 	struct goodix_ext_module *ext_module, *next;
 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
-	int ret;
+	int ret, reset_ret = 0;
 
 	if (core_data->init_stage < CORE_INIT_STAGE2 ||
 	    !atomic_read(&core_data->suspended)) {
@@ -2498,7 +2592,7 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 
 		/* reset device or power on*/
 		if (hw_ops->resume)
-			hw_ops->resume(core_data);
+			reset_ret = hw_ops->resume(core_data);
 		core_data->work_status = TP_NORMAL;
 		mutex_lock(&goodix_modules.mutex);
 		if (!list_empty(&goodix_modules.head)) {
@@ -2535,9 +2629,9 @@ out:
 	/* open esd */
 	goodix_ts_blocking_notify(NOTIFY_RESUME, NULL);
 	//
-	/* update ic_info */
-	hw_ops->get_ic_info(core_data, &core_data->ic_info);
-	//
+	mutex_lock(&report_rate_mutex);
+	/* Refresh command addresses before replaying the report rate. */
+	ret = hw_ops->get_ic_info(core_data, &core_data->ic_info);
 	pr_info("[GTP-B] resume done: forcing IC to normal touch mode\n");
 	(void)goodix_htc_enable(0);
 	{
@@ -2548,6 +2642,8 @@ out:
 				core_data->ic_info.misc.touch_data_addr,
 				&sync_clean, 1);
 	}
+	goodix_restore_report_rate(core_data, reset_ret ?: ret);
+	mutex_unlock(&report_rate_mutex);
 	ts_info("Resume end");
 	mutex_unlock(&core_data->core_mutex);
 	return 0;

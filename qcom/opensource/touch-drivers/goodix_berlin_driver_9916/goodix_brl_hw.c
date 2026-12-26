@@ -358,6 +358,7 @@ static int brl_write(struct goodix_ts_core *cd, unsigned int addr,
 #define GOODIX_CMD_RETRY 6
 static int brl_send_cmd(struct goodix_ts_core *cd, struct goodix_ts_cmd *cmd)
 {
+	static DEFINE_MUTEX(cmd_mutex);
 	int ret, retry, i;
 	struct goodix_ts_cmd cmd_ack;
 	struct goodix_ic_info_misc *misc = &cd->ic_info.misc;
@@ -369,12 +370,14 @@ static int brl_send_cmd(struct goodix_ts_core *cd, struct goodix_ts_cmd *cmd)
 			       CHECKSUM_MODE_U8_LE);
 	ts_debug("cmd data %*ph", cmd->len, &(cmd->buf[2]));
 
+	/* All commands share one ACK slot, including across retries. */
+	mutex_lock(&cmd_mutex);
 	retry = 0;
 	while (retry++ < GOODIX_CMD_RETRY) {
 		ret = hw_ops->write(cd, misc->cmd_addr, cmd->buf, sizeof(*cmd));
 		if (ret < 0) {
 			ts_err("failed write command");
-			return ret;
+			goto out;
 		}
 		for (i = 0; i < GOODIX_CMD_RETRY; i++) {
 			/* check command result */
@@ -382,13 +385,14 @@ static int brl_send_cmd(struct goodix_ts_core *cd, struct goodix_ts_cmd *cmd)
 					   sizeof(cmd_ack));
 			if (ret < 0) {
 				ts_err("failed read command ack, %d", ret);
-				return ret;
+				goto out;
 			}
 			ts_debug("cmd ack data %*ph", (int)sizeof(cmd_ack),
 				 cmd_ack.buf);
 			if (cmd_ack.ack == CMD_ACK_OK) {
 				usleep_range(2000, 2100);
-				return 0;
+				ret = 0;
+				goto out;
 			}
 			if (cmd_ack.ack == CMD_ACK_BUSY ||
 			    cmd_ack.ack == 0x00) {
@@ -402,7 +406,10 @@ static int brl_send_cmd(struct goodix_ts_core *cd, struct goodix_ts_cmd *cmd)
 		}
 	}
 	ts_err("failed get valid cmd ack");
-	return -EINVAL;
+	ret = -EINVAL;
+out:
+	mutex_unlock(&cmd_mutex);
+	return ret;
 }
 
 #pragma pack(1)
@@ -1581,14 +1588,16 @@ exit:
 #define GOODIX_HIGH_RATE_CMD 0xC0
 static int brl_switch_report_rate(struct goodix_ts_core *cd, bool on)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = { 0 };
+	int ret;
 
 	cmd.cmd = GOODIX_HIGH_RATE_CMD;
 	cmd.len = 5;
 	cmd.data[0] = (on == true) ? 1 : 0;
-	if (cd->hw_ops->send_cmd(cd, &cmd)) {
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret) {
 		ts_err("failed send report rate cmd, on = %d", on);
-		return -EINVAL;
+		return ret;
 	} else {
 		ts_info("reprot rate switch: %s",
 			(on == true) ? "480HZ" : "240HZ");
